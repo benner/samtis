@@ -31,6 +31,10 @@ impl Image {
         }
     }
 
+    pub(crate) fn has_line(&self) -> bool {
+        self.lost_line.is_none()
+    }
+
     pub(crate) fn block_count(&self) -> u64 {
         self.size.div_ceil(BLOCK_SIZE)
     }

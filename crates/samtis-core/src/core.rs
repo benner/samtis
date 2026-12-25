@@ -159,14 +159,14 @@ impl Core {
                 }
                 step.report(now, EventKind::FetchShared { block, read });
             } else {
-                let is_lost = self.images[image.0].lost_line.is_some();
+                let has_line = self.images[image.0].has_line();
                 self.pending_blocks.insert(
                     block,
                     PendingBlock {
-                        stage: if is_lost {
-                            Stage::WaitingForLine
-                        } else {
+                        stage: if has_line {
                             Stage::Fetching
+                        } else {
+                            Stage::WaitingForLine
                         },
                         in_background: false,
                         requested: now,
@@ -174,14 +174,14 @@ impl Core {
                     },
                 );
                 pending_read.not_fetched += 1;
-                if !is_lost {
+                if has_line {
                     step.actions.push(Action::Fetch(block));
                     step.report(now, EventKind::FetchRequested { block, read });
                     self.images[image.0].silence.blocks_requested(now, 1, step);
                 }
             }
         }
-        if self.images[image.0].lost_line.is_some() && pending_read.not_fetched > 0 {
+        if !self.images[image.0].has_line() && pending_read.not_fetched > 0 {
             self.wake_at_time_limit(now, step);
         }
         let previous = self.pending_reads.insert(read, pending_read);
@@ -193,13 +193,12 @@ impl Core {
         let Some(background) = &mut self.background else {
             return;
         };
-        let has_line = |image: ImageId| self.images[image.0].lost_line.is_none();
-        let waits_for_line = |read: &PendingRead| read.not_fetched > 0 && has_line(read.image);
+        let waits_for_line =
+            |read: &PendingRead| read.not_fetched > 0 && self.images[read.image.0].has_line();
         if self.pending_reads.values().any(waits_for_line) {
             let is_pending = |block: &Block| self.pending_blocks.contains_key(block);
-            let has_work = |image: &mut Image| {
-                image.lost_line.is_none() && image.find_background_work(is_pending)
-            };
+            let has_work =
+                |image: &mut Image| image.has_line() && image.find_background_work(is_pending);
             if self.images.iter_mut().any(has_work) {
                 background.hold(now, step);
             } else {
@@ -209,7 +208,7 @@ impl Core {
         }
         background.release(now, step);
         for (position, image) in self.images.iter_mut().enumerate() {
-            if image.lost_line.is_some() {
+            if !image.has_line() {
                 continue;
             }
             let block_count = image.block_count();
@@ -299,7 +298,7 @@ impl Core {
         };
         let is_overdue = |_: &ReadId, read: &mut PendingRead| {
             read.not_fetched > 0
-                && self.images[read.image.0].lost_line.is_some()
+                && !self.images[read.image.0].has_line()
                 && now - read.last_progress >= limit
         };
         let overdue: BTreeMap<_, _> = self.pending_reads.extract_if(.., is_overdue).collect();
@@ -366,7 +365,7 @@ impl Core {
     }
 
     fn block_fetched(&mut self, now: Duration, block: Block, step: &mut Step) {
-        if self.images[block.image.0].lost_line.is_some() {
+        if !self.images[block.image.0].has_line() {
             step.report(now, EventKind::LateBlockIgnored(block));
             return;
         }
