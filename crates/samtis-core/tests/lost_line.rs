@@ -214,3 +214,44 @@ fn read_that_waited_longest_goes_first_after_a_reconnect() {
     let expected = [90, 50, 40, 10].map(|number| Action::Fetch(in_c(number)));
     assert_eq!(ready.actions, expected);
 }
+
+fn pause_after(lost: &Step, now: Duration) -> u64 {
+    let [Action::WakeAt(connect_at)] = lost.actions[..] else {
+        panic!("{lost:?}");
+    };
+    (connect_at - now).as_secs()
+}
+
+#[test]
+fn pauses_grow_when_the_line_drops_right_after_every_connect() {
+    let mut core = Core::new(&[IMAGE_SIZE]);
+    core.handle(at(0), read(1, DISK_C, 7));
+    let mut now = at(0);
+
+    let mut pauses: Vec<u64> = (0..8)
+        .map(|_| {
+            let lost = core.handle(now, Input::LineLost(DISK_C));
+            let pause = pause_after(&lost, now);
+            now += at(pause);
+            reconnect(&mut core, now);
+            pause
+        })
+        .collect();
+    core.handle(now, Input::BlockFetched(in_c(7)));
+    pauses.push(pause_after(&core.handle(now, Input::LineLost(DISK_C)), now));
+
+    assert_eq!(pauses, [1, 2, 4, 8, 16, 32, 60, 60, 1]);
+}
+
+#[test]
+fn line_that_lasted_a_minute_without_data_is_tried_again_soon() {
+    for (lasted, pause) in [(59, 2), (60, 1)] {
+        let mut core = Core::new(&[IMAGE_SIZE]);
+        core.handle(at(0), Input::LineLost(DISK_C));
+        reconnect(&mut core, at(1));
+
+        let lost = core.handle(at(1 + lasted), Input::LineLost(DISK_C));
+
+        assert_eq!(pause_after(&lost, at(1 + lasted)), pause);
+    }
+}

@@ -5,19 +5,41 @@ use crate::{Action, EventKind, ImageId, LONGEST_CONNECT_PAUSE, Step};
 const FIRST_CONNECT_PAUSE: Duration = Duration::from_secs(1);
 const MOST_DOUBLINGS: u32 = 6;
 
+#[derive(Default)]
+pub(crate) struct Trust {
+    failed_attempts: u32,
+    ready_since: Duration,
+}
+
+impl Trust {
+    pub(crate) fn block_arrived(&mut self) {
+        self.failed_attempts = 0;
+    }
+
+    fn attempts_before(&self, now: Duration) -> u32 {
+        if now - self.ready_since >= LONGEST_CONNECT_PAUSE {
+            0
+        } else {
+            self.failed_attempts
+        }
+    }
+}
+
 pub(crate) struct LostLine {
     image: ImageId,
     since: Duration,
     attempts: u32,
+    attempts_before: u32,
     connect_at: Option<Duration>,
 }
 
 impl LostLine {
-    pub(crate) fn new(now: Duration, image: ImageId, step: &mut Step) -> Self {
+    pub(crate) fn new(now: Duration, image: ImageId, trust: &Trust, step: &mut Step) -> Self {
         let mut lost_line = Self {
             image,
             since: now,
             attempts: 0,
+            attempts_before: trust.attempts_before(now),
             connect_at: None,
         };
         lost_line.pause(now, step);
@@ -41,7 +63,7 @@ impl LostLine {
         step.report(now, EventKind::ConnectStarted { image, attempt });
     }
 
-    pub(crate) fn restored(self, now: Duration, step: &mut Step) {
+    pub(crate) fn restored(self, now: Duration, step: &mut Step) -> Trust {
         step.report(
             now,
             EventKind::LineRestored {
@@ -50,10 +72,15 @@ impl LostLine {
                 attempts: self.attempts,
             },
         );
+        Trust {
+            failed_attempts: self.attempts_before + self.attempts,
+            ready_since: now,
+        }
     }
 
     fn pause(&mut self, now: Duration, step: &mut Step) -> Duration {
-        let doubled = FIRST_CONNECT_PAUSE * (1 << self.attempts.min(MOST_DOUBLINGS));
+        let attempts = self.attempts_before + self.attempts;
+        let doubled = FIRST_CONNECT_PAUSE * (1 << attempts.min(MOST_DOUBLINGS));
         let pause = doubled.min(LONGEST_CONNECT_PAUSE);
         self.connect_at = Some(now + pause);
         step.actions.push(Action::WakeAt(now + pause));
