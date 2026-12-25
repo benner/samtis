@@ -14,6 +14,7 @@ pub enum Problem {
     NeverAnswered(ReadId),
     AnswerNotReported(ReadId),
     AddedToMapBeforeSync(Block),
+    TwoSyncsAtOnce,
     NeverSaved(Block),
     NeverEnds,
     WrongWait {
@@ -128,7 +129,29 @@ impl Checker {
         Ok(())
     }
 
+    pub(crate) fn unsaved_blocks(&self, map: &BTreeSet<Block>) -> u64 {
+        let fetched = |block: &&Block| self.fetched.contains_key(block);
+        self.requested.difference(map).filter(fetched).count() as u64
+    }
+
+    pub(crate) fn restarted(&mut self, map: &BTreeSet<Block>) -> Result<(), Problem> {
+        self.reads.retain(|_, read| read.answered.is_some());
+        self.everything_is_reported()?;
+        self.fetched.clear();
+        self.requested.clone_from(map);
+        self.reported_requests.clone_from(map);
+        Ok(())
+    }
+
     pub(crate) fn finished(&self, map: &BTreeSet<Block>) -> Result<(), Problem> {
+        self.everything_is_reported()?;
+        if let Some(block) = self.requested.difference(map).next() {
+            return Err(Problem::NeverSaved(*block));
+        }
+        Ok(())
+    }
+
+    fn everything_is_reported(&self) -> Result<(), Problem> {
         if let Some(block) = self.requested.difference(&self.reported_requests).next() {
             return Err(Problem::FetchNotReported(*block));
         }
@@ -139,9 +162,6 @@ impl Checker {
             if !read.reported {
                 return Err(Problem::AnswerNotReported(*id));
             }
-        }
-        if let Some(block) = self.requested.difference(map).next() {
-            return Err(Problem::NeverSaved(*block));
         }
         Ok(())
     }
