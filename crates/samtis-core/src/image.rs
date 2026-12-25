@@ -41,13 +41,17 @@ impl Image {
         self.size.div_ceil(BLOCK_SIZE)
     }
 
+    pub(crate) fn is_open(&self, block: Block) -> bool {
+        !self.here.contains(block)
+    }
+
     pub(crate) fn find_background_work(&mut self, is_pending: impl Fn(&Block) -> bool) -> bool {
         while self.next_in_background < self.block_count() {
             let block = Block {
                 image: self.id,
                 number: self.next_in_background,
             };
-            if !self.here.contains(block) && !is_pending(&block) {
+            if self.is_open(block) && !is_pending(&block) {
                 return true;
             }
             self.next_in_background += 1;

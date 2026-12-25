@@ -221,12 +221,11 @@ impl Core {
                 image: ImageId(position),
                 number,
             };
-            while let Some(piece) =
-                background.next_piece(now, &mut image.next_in_background, block_count, |number| {
-                    let block = numbered(number);
-                    !image.here.contains(block) && !self.pending_blocks.contains_key(&block)
-                })
-            {
+            let mut next = image.next_in_background;
+            while let Some(piece) = background.next_piece(now, &mut next, block_count, |number| {
+                let block = numbered(number);
+                image.is_open(block) && !self.pending_blocks.contains_key(&block)
+            }) {
                 let first = numbered(piece.start);
                 let count = piece.end - piece.start;
                 for block in piece.map(numbered) {
@@ -252,6 +251,7 @@ impl Core {
                     },
                 );
             }
+            image.next_in_background = next;
         }
     }
 
@@ -321,7 +321,16 @@ impl Core {
             let is_late = self.read_time_limit.is_some_and(|limit| waited >= limit);
             read.not_fetched > 0 && (image.has_failed || !image.has_line() && is_late)
         };
-        let failed_reads: BTreeMap<_, _> = self.pending_reads.extract_if(.., is_hopeless).collect();
+        let failed_reads = self.pending_reads.extract_if(.., is_hopeless).collect();
+        self.fail_reads(now, failed_reads, step);
+    }
+
+    fn fail_reads(
+        &mut self,
+        now: Duration,
+        failed_reads: BTreeMap<ReadId, PendingRead>,
+        step: &mut Step,
+    ) {
         if failed_reads.is_empty() {
             return;
         }
