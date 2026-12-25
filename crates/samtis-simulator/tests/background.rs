@@ -1,7 +1,9 @@
 use std::time::Duration;
 
 use samtis_core::{Action, BLOCK_SIZE, Block, Core, Event, EventKind, ImageId, Input, Step};
-use samtis_simulator::{Conditions, LineChange, PlannedRead, Problem, Program, Report, run_in};
+use samtis_simulator::{
+    Conditions, DelayChange, PlannedRead, Problem, Program, Report, SpeedChange, run_in,
+};
 
 const IMAGE: ImageId = ImageId(0);
 
@@ -26,7 +28,8 @@ fn conditions_with(image_count: u64, reads: Vec<PlannedRead>) -> Conditions {
         delay: DELAY,
         longest_extra_delay: Duration::ZERO,
         bytes_per_second: BYTES_PER_SECOND,
-        line_change: None,
+        speed_change: None,
+        delay_changes: Vec::new(),
         disk_bytes_per_second: FAST_DISK,
         in_background: true,
         reads,
@@ -140,9 +143,8 @@ fn waits_are_short_again_after_the_line_got_ten_times_slower() {
     let longest_wait = |after| {
         let conditions = Conditions {
             bytes_per_second: 10_000_000,
-            line_change: Some(LineChange {
+            speed_change: Some(SpeedChange {
                 at: slower_since,
-                delay: DELAY,
                 bytes_per_second: 1_000_000,
             }),
             ..conditions(reads(after))
@@ -191,11 +193,11 @@ fn background_gets_back_to_speed_after_the_delay_grows() {
         image_sizes: vec![1_800 * BLOCK_SIZE],
         delay: Duration::from_millis(20),
         bytes_per_second,
-        line_change: Some(LineChange {
+        delay_changes: vec![DelayChange {
             at: Duration::from_secs(10),
+            image: IMAGE,
             delay: Duration::from_secs(1),
-            bytes_per_second,
-        }),
+        }],
         ..conditions(Vec::new())
     };
 
