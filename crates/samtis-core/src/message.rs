@@ -15,13 +15,13 @@ pub enum Input {
         length: u64,
     },
     BlockFetched(Block),
-    BlockSaved(Block),
+    BlockWritten(Block),
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Action {
     Fetch(Block),
-    Save(Block),
+    Write(Block),
     Answer(ReadId),
 }
 
@@ -53,7 +53,7 @@ pub enum EventKind {
         read: ReadId,
     },
     BlockFetched(Block),
-    BlockSaved(Block),
+    BlockWritten(Block),
     ReadAnswered {
         read: ReadId,
         waited: Waited,

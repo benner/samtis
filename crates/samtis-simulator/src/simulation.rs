@@ -100,7 +100,7 @@ impl World {
                 self.checker.read_arrived(now, read, offset..end);
             }
             Input::BlockFetched(block) => self.checker.block_fetched(now, block),
-            Input::BlockSaved(block) => {
+            Input::BlockWritten(block) => {
                 let start = (block.0 * BLOCK_SIZE) as usize;
                 let end = start + self.block_length(block) as usize;
                 self.disk[start..end].copy_from_slice(&self.original[start..end]);
@@ -121,9 +121,9 @@ impl World {
                     let delivered = self.line.deliver(self.now, self.block_length(block));
                     self.schedule(delivered, Input::BlockFetched(block));
                 }
-                Action::Save(block) => {
-                    let saved = self.now + self.random.microseconds(0..=5_000);
-                    self.schedule(saved, Input::BlockSaved(block));
+                Action::Write(block) => {
+                    let written = self.now + self.random.microseconds(0..=5_000);
+                    self.schedule(written, Input::BlockWritten(block));
                 }
                 Action::Answer(read) => {
                     self.checker

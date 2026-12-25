@@ -31,21 +31,21 @@ fn core_with_block(block: u64) -> Core {
     let mut core = Core::new(IMAGE_SIZE);
     core.handle(at(0), read(0, block * BLOCK_SIZE, 1));
     core.handle(at(0), Input::BlockFetched(Block(block)));
-    core.handle(at(0), Input::BlockSaved(Block(block)));
+    core.handle(at(0), Input::BlockWritten(Block(block)));
     core
 }
 
 #[test]
-fn missing_block_is_fetched_saved_and_then_answered() {
+fn missing_block_is_fetched_written_and_then_answered() {
     let mut core = Core::new(IMAGE_SIZE);
 
     let arrived = core.handle(at(0), read(7, 3 * BLOCK_SIZE, BLOCK_SIZE));
     let fetched = core.handle(at(250), Input::BlockFetched(Block(3)));
-    let saved = core.handle(at(251), Input::BlockSaved(Block(3)));
+    let written = core.handle(at(251), Input::BlockWritten(Block(3)));
 
     assert_eq!(arrived.actions, [Action::Fetch(Block(3))]);
-    assert_eq!(fetched.actions, [Action::Save(Block(3))]);
-    assert_eq!(saved.actions, [Action::Answer(ReadId(7))]);
+    assert_eq!(fetched.actions, [Action::Write(Block(3))]);
+    assert_eq!(written.actions, [Action::Answer(ReadId(7))]);
 }
 
 #[test]
@@ -54,7 +54,7 @@ fn events_tell_what_happened_to_a_read() {
     let inputs = [
         (0, read(7, 0, 1)),
         (250, Input::BlockFetched(Block(0))),
-        (251, Input::BlockSaved(Block(0))),
+        (251, Input::BlockWritten(Block(0))),
     ];
 
     let events: Vec<_> = inputs
@@ -81,7 +81,7 @@ fn events_tell_what_happened_to_a_read() {
             ),
             (at(0), EventKind::FetchRequested { block, read }),
             (at(250), EventKind::BlockFetched(block)),
-            (at(251), EventKind::BlockSaved(block)),
+            (at(251), EventKind::BlockWritten(block)),
             (at(251), EventKind::ReadAnswered { read, waited }),
         ]
     );
@@ -116,12 +116,12 @@ fn two_readers_of_one_block_share_the_fetch() {
 
     let while_fetching = core.handle(at(100), read(2, 20, 10));
     core.handle(at(250), Input::BlockFetched(Block(0)));
-    let while_saving = core.handle(at(251), read(3, 40, 10));
+    let while_writing = core.handle(at(251), read(3, 40, 10));
 
     assert_eq!(while_fetching.actions, []);
-    assert_eq!(while_saving.actions, []);
+    assert_eq!(while_writing.actions, []);
     assert_eq!(
-        waited(&mut core, 253, Input::BlockSaved(Block(0))),
+        waited(&mut core, 253, Input::BlockWritten(Block(0))),
         [
             (
                 ReadId(1),
@@ -154,13 +154,13 @@ fn waiting_counts_as_line_while_any_block_is_on_the_way() {
     core.handle(at(0), read(1, 0, 2 * BLOCK_SIZE));
     core.handle(at(100), Input::BlockFetched(Block(0)));
 
-    let after_first_save = waited(&mut core, 110, Input::BlockSaved(Block(0)));
+    let after_first_write = waited(&mut core, 110, Input::BlockWritten(Block(0)));
     core.handle(at(300), Input::BlockFetched(Block(1)));
-    let after_last_save = waited(&mut core, 305, Input::BlockSaved(Block(1)));
+    let after_last_write = waited(&mut core, 305, Input::BlockWritten(Block(1)));
 
-    assert_eq!(after_first_save, []);
+    assert_eq!(after_first_write, []);
     assert_eq!(
-        after_last_save,
+        after_last_write,
         [(
             ReadId(1),
             Waited {
@@ -216,8 +216,8 @@ fn block_is_not_fetched_twice() {
 
 #[test]
 #[should_panic(expected = "Block(0)")]
-fn block_is_not_saved_before_it_is_fetched() {
+fn block_is_not_written_before_it_is_fetched() {
     let mut core = Core::new(IMAGE_SIZE);
     core.handle(at(0), read(1, 0, 1));
-    core.handle(at(1), Input::BlockSaved(Block(0)));
+    core.handle(at(1), Input::BlockWritten(Block(0)));
 }
