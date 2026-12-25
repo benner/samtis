@@ -254,7 +254,7 @@ impl World {
 }
 
 pub fn run(seed: u64) -> Result<Report, Failure> {
-    run_with(seed, &mut Core::new(0))
+    run_with(seed, &mut Core::new(&[]))
 }
 
 pub fn run_with(seed: u64, program: &mut dyn Program) -> Result<Report, Failure> {

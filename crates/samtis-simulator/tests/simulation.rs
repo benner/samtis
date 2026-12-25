@@ -37,7 +37,7 @@ impl<Damage: FnMut(Input, &mut Step)> Program for Damaged<Damage> {
 }
 
 fn failure_with(damage: impl FnMut(Input, &mut Step)) -> Failure {
-    let core = Core::new(0);
+    let core = Core::new(&[]);
     let mut program = Damaged { core, damage };
     (0..SEEDS)
         .find_map(|seed| run_with(seed, &mut program).err())
@@ -131,7 +131,7 @@ fn failure_can_be_repeated_from_its_seed() {
     };
 
     let failure = failure_with(without_answers);
-    let (core, damage) = (Core::new(0), without_answers);
+    let (core, damage) = (Core::new(&[]), without_answers);
     let repeated = run_with(failure.seed, &mut Damaged { core, damage });
 
     assert!(matches!(failure.problem, Problem::NeverAnswered(_)));
@@ -294,7 +294,7 @@ impl Program for ForgetsSavedBlocks {
 
 #[test]
 fn core_that_forgets_saved_blocks_is_found() {
-    let mut program = ForgetsSavedBlocks(Core::new(0));
+    let mut program = ForgetsSavedBlocks(Core::new(&[]));
 
     let problem = (0..SEEDS)
         .find_map(|seed| run_with(seed, &mut program).err())
@@ -336,7 +336,7 @@ fn fetch_event_that_is_missing_before_a_crash_is_found() {
             .is_some_and(|restart| restart.saved_blocks > 0)
     };
     let seed = RUNS.iter().position(had_blocks).unwrap();
-    let (core, starts) = (Core::new(0), 0);
+    let (core, starts) = (Core::new(&[]), 0);
 
     let failure =
         run_with(seed as u64, &mut HidesFetchesUntilRestart { core, starts }).unwrap_err();
@@ -360,7 +360,7 @@ fn run_follows_the_given_conditions() {
         crashes: vec![(Duration::from_secs(20), Crash::Kill)],
     };
 
-    let report = run_in(&conditions, 1, &mut Core::new(0)).unwrap();
+    let report = run_in(&conditions, 1, &mut Core::new(&[])).unwrap();
 
     let fetched: Vec<_> = report
         .events

@@ -76,14 +76,14 @@ impl SteadyLine {
 
 #[test]
 fn nothing_is_fetched_before_the_background_is_started() {
-    let mut core = Core::new(IMAGE_SIZE);
+    let mut core = Core::new(&[IMAGE_SIZE]);
 
     assert_eq!(core.handle(at(0), Input::Woke), Step::default());
 }
 
 #[test]
 fn background_starts_small_and_in_order() {
-    let mut core = Core::new(IMAGE_SIZE);
+    let mut core = Core::new(&[IMAGE_SIZE]);
 
     let started = core.handle(at(0), Input::BackgroundStarted);
     let started_again = core.handle(at(1), Input::BackgroundStarted);
@@ -109,7 +109,7 @@ fn background_starts_small_and_in_order() {
 
 #[test]
 fn next_piece_is_requested_when_there_is_room_for_it() {
-    let mut core = Core::new(IMAGE_SIZE);
+    let mut core = Core::new(&[IMAGE_SIZE]);
     core.handle(at(0), Input::BackgroundStarted);
 
     let first = core.handle(at(10), Input::BlockFetched(numbered(0)));
@@ -121,7 +121,7 @@ fn next_piece_is_requested_when_there_is_room_for_it() {
 
 #[test]
 fn blocks_that_are_here_or_on_the_way_are_skipped() {
-    let mut core = Core::resume(IMAGE_SIZE, [0, 1, 3, 6].map(numbered));
+    let mut core = Core::resume(&[IMAGE_SIZE], [0, 1, 3, 6].map(numbered));
     core.handle(at(0), read(4));
     core.handle(at(5), Input::BlockFetched(numbered(4)));
 
@@ -135,7 +135,7 @@ fn blocks_that_are_here_or_on_the_way_are_skipped() {
 
 #[test]
 fn half_a_second_of_the_line_is_on_the_way() {
-    let mut line = SteadyLine::new(Core::new(IMAGE_SIZE));
+    let mut line = SteadyLine::new(Core::new(&[IMAGE_SIZE]));
     let three_megabytes_per_second = 20;
 
     let steps = line.deliver(200, three_megabytes_per_second);
@@ -158,7 +158,7 @@ fn half_a_second_of_the_line_is_on_the_way() {
 
 #[test]
 fn piece_is_never_larger_than_one_megabyte() {
-    let mut line = SteadyLine::new(Core::new(IMAGE_SIZE));
+    let mut line = SteadyLine::new(Core::new(&[IMAGE_SIZE]));
 
     let steps = line.deliver(700, 1);
 
@@ -168,7 +168,7 @@ fn piece_is_never_larger_than_one_megabyte() {
 
 #[test]
 fn window_follows_a_line_that_gets_slower() {
-    let mut line = SteadyLine::new(Core::new(IMAGE_SIZE));
+    let mut line = SteadyLine::new(Core::new(&[IMAGE_SIZE]));
     line.deliver(200, 10);
     let fast = line.waiting.len();
 
@@ -180,7 +180,7 @@ fn window_follows_a_line_that_gets_slower() {
 
 #[test]
 fn background_waits_while_a_read_waits_for_the_line() {
-    let mut core = Core::new(IMAGE_SIZE);
+    let mut core = Core::new(&[IMAGE_SIZE]);
     core.handle(at(0), Input::BackgroundStarted);
 
     let arrived = core.handle(at(10), read(900));
@@ -197,7 +197,7 @@ fn background_waits_while_a_read_waits_for_the_line() {
 
 #[test]
 fn read_waits_for_a_block_that_the_background_already_requested() {
-    let mut core = Core::new(IMAGE_SIZE);
+    let mut core = Core::new(&[IMAGE_SIZE]);
     core.handle(at(0), Input::BackgroundStarted);
 
     let arrived = core.handle(at(10), read(3));
@@ -210,7 +210,7 @@ fn read_waits_for_a_block_that_the_background_already_requested() {
 
 #[test]
 fn whole_image_is_fetched_once_and_in_order() {
-    let mut line = SteadyLine::new(Core::new(IMAGE_SIZE));
+    let mut line = SteadyLine::new(Core::new(&[IMAGE_SIZE]));
     let mut fetched = Vec::new();
 
     while let Some(&block) = line.waiting.first() {
@@ -223,7 +223,7 @@ fn whole_image_is_fetched_once_and_in_order() {
 
 #[test]
 fn background_with_nothing_left_to_request_is_not_held() {
-    let mut core = Core::new(3 * BLOCK_SIZE);
+    let mut core = Core::new(&[3 * BLOCK_SIZE]);
     core.handle(at(0), Input::BackgroundStarted);
 
     let arrived = core.handle(at(10), read(2));
@@ -233,7 +233,7 @@ fn background_with_nothing_left_to_request_is_not_held() {
 
 #[test]
 fn urgent_blocks_do_not_make_room_for_the_background() {
-    let mut core = Core::new(IMAGE_SIZE);
+    let mut core = Core::new(&[IMAGE_SIZE]);
     core.handle(at(0), Input::BackgroundStarted);
     core.handle(at(1), read(900));
     core.handle(at(1), read(901));
@@ -246,7 +246,7 @@ fn urgent_blocks_do_not_make_room_for_the_background() {
 
 #[test]
 fn time_without_background_requests_does_not_count_for_the_speed() {
-    let mut core = Core::new(IMAGE_SIZE);
+    let mut core = Core::new(&[IMAGE_SIZE]);
     core.handle(at(0), Input::BackgroundStarted);
     core.handle(at(10), read(900));
     for block in 0..4 {
@@ -265,7 +265,7 @@ fn time_without_background_requests_does_not_count_for_the_speed() {
 
 #[test]
 fn short_last_block_counts_with_its_real_size() {
-    let mut core = Core::new(3 * BLOCK_SIZE + 1);
+    let mut core = Core::new(&[3 * BLOCK_SIZE + 1]);
     core.handle(at(0), Input::BackgroundStarted);
     for block in 0..3 {
         core.handle(at(100), Input::BlockFetched(numbered(block)));

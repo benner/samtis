@@ -8,6 +8,7 @@ pub(crate) struct Image {
     size: u64,
     pub(crate) here: BlockSet,
     pub(crate) saver: Saver,
+    pub(crate) next_in_background: u64,
 }
 
 impl Image {
@@ -16,11 +17,16 @@ impl Image {
             size,
             here: BlockSet::new(size.div_ceil(BLOCK_SIZE)),
             saver: Saver::new(id),
+            next_in_background: 0,
         }
     }
 
     pub(crate) fn block_count(&self) -> u64 {
         self.size.div_ceil(BLOCK_SIZE)
+    }
+
+    pub(crate) fn has_background_work(&self) -> bool {
+        self.next_in_background < self.block_count()
     }
 
     pub(crate) fn length_of(&self, block: Block) -> u64 {

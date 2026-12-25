@@ -39,7 +39,7 @@ fn starts_save(step: &Step) -> bool {
 
 #[test]
 fn map_is_written_only_after_the_data_is_synced() {
-    let mut core = Core::new(IMAGE_SIZE);
+    let mut core = Core::new(&[IMAGE_SIZE]);
     write(&mut core, at(0), 100);
     write(&mut core, at(300), 101);
 
@@ -73,7 +73,7 @@ fn map_is_written_only_after_the_data_is_synced() {
 
 #[test]
 fn only_the_first_block_of_a_group_asks_to_be_woken() {
-    let mut core = Core::new(IMAGE_SIZE);
+    let mut core = Core::new(&[IMAGE_SIZE]);
 
     let first = write(&mut core, at(10), 0);
     let second = write(&mut core, at(20), 1);
@@ -88,7 +88,7 @@ fn only_the_first_block_of_a_group_asks_to_be_woken() {
 
 #[test]
 fn waking_too_early_or_without_new_blocks_saves_nothing() {
-    let mut core = Core::new(IMAGE_SIZE);
+    let mut core = Core::new(&[IMAGE_SIZE]);
     assert_eq!(core.handle(at(5_000), Input::Woke), Step::default());
 
     write(&mut core, at(6_000), 0);
@@ -99,7 +99,7 @@ fn waking_too_early_or_without_new_blocks_saves_nothing() {
 
 #[test]
 fn full_group_is_saved_without_waiting() {
-    let mut core = Core::new(IMAGE_SIZE);
+    let mut core = Core::new(&[IMAGE_SIZE]);
 
     let started: Vec<u64> = (0..BLOCKS_PER_SAVE + 1)
         .filter(|&block| starts_save(&write(&mut core, at(1), block)))
@@ -110,7 +110,7 @@ fn full_group_is_saved_without_waiting() {
 
 #[test]
 fn blocks_written_during_a_save_go_into_the_next_one() {
-    let mut core = Core::new(IMAGE_SIZE);
+    let mut core = Core::new(&[IMAGE_SIZE]);
     write(&mut core, at(0), 0);
     core.handle(at(2_000), Input::Woke);
 
@@ -128,7 +128,7 @@ fn blocks_written_during_a_save_go_into_the_next_one() {
 
 #[test]
 fn young_group_waits_for_its_own_wake_up_after_a_save() {
-    let mut core = Core::new(IMAGE_SIZE);
+    let mut core = Core::new(&[IMAGE_SIZE]);
     write(&mut core, at(10), 0);
     core.handle(at(2_010), Input::Woke);
 
@@ -150,7 +150,7 @@ fn young_group_waits_for_its_own_wake_up_after_a_save() {
 
 #[test]
 fn group_that_fills_up_during_a_save_is_saved_right_after_it() {
-    let mut core = Core::new(IMAGE_SIZE);
+    let mut core = Core::new(&[IMAGE_SIZE]);
     write(&mut core, at(10), 0);
     core.handle(at(2_010), Input::Woke);
 
@@ -165,7 +165,7 @@ fn group_that_fills_up_during_a_save_is_saved_right_after_it() {
 
 #[test]
 fn block_can_be_read_before_it_is_saved() {
-    let mut core = Core::new(IMAGE_SIZE);
+    let mut core = Core::new(&[IMAGE_SIZE]);
     write(&mut core, at(0), 5);
 
     let step = core.handle(at(1), read(5));
@@ -175,7 +175,7 @@ fn block_can_be_read_before_it_is_saved() {
 
 #[test]
 fn resumed_core_fetches_only_blocks_that_were_not_saved() {
-    let mut core = Core::resume(IMAGE_SIZE, [numbered(1), numbered(3)]);
+    let mut core = Core::resume(&[IMAGE_SIZE], [numbered(1), numbered(3)]);
 
     let step = core.handle(
         at(0),
@@ -196,13 +196,13 @@ fn resumed_core_fetches_only_blocks_that_were_not_saved() {
 #[test]
 #[should_panic(expected = "a sync is running")]
 fn sync_nobody_asked_for_is_refused() {
-    Core::new(IMAGE_SIZE).handle(at(0), Input::DataSynced(IMAGE));
+    Core::new(&[IMAGE_SIZE]).handle(at(0), Input::DataSynced(IMAGE));
 }
 
 #[test]
 #[should_panic(expected = "the data is already synced")]
 fn data_is_not_synced_twice() {
-    let mut core = Core::new(IMAGE_SIZE);
+    let mut core = Core::new(&[IMAGE_SIZE]);
     write(&mut core, at(0), 0);
     core.handle(at(2_000), Input::Woke);
     core.handle(at(2_001), Input::DataSynced(IMAGE));
@@ -212,13 +212,13 @@ fn data_is_not_synced_twice() {
 #[test]
 #[should_panic(expected = "blocks are being added to the map")]
 fn map_nobody_asked_for_is_refused() {
-    Core::new(IMAGE_SIZE).handle(at(0), Input::AddedToMap(IMAGE));
+    Core::new(&[IMAGE_SIZE]).handle(at(0), Input::AddedToMap(IMAGE));
 }
 
 #[test]
 #[should_panic(expected = "the data is synced before the map")]
 fn map_is_not_written_before_the_sync() {
-    let mut core = Core::new(IMAGE_SIZE);
+    let mut core = Core::new(&[IMAGE_SIZE]);
     write(&mut core, at(0), 0);
     core.handle(at(2_000), Input::Woke);
     core.handle(at(2_001), Input::AddedToMap(IMAGE));

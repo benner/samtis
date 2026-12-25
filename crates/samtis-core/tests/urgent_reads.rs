@@ -37,7 +37,7 @@ fn waited(core: &mut Core, milliseconds: u64, input: Input) -> Vec<(ReadId, Wait
 }
 
 fn core_with_block(block: u64) -> Core {
-    let mut core = Core::new(IMAGE_SIZE);
+    let mut core = Core::new(&[IMAGE_SIZE]);
     core.handle(at(0), read(0, block * BLOCK_SIZE, 1));
     core.handle(at(0), Input::BlockFetched(numbered(block)));
     core.handle(at(0), Input::BlockWritten(numbered(block)));
@@ -46,7 +46,7 @@ fn core_with_block(block: u64) -> Core {
 
 #[test]
 fn missing_block_is_fetched_written_and_then_answered() {
-    let mut core = Core::new(IMAGE_SIZE);
+    let mut core = Core::new(&[IMAGE_SIZE]);
 
     let arrived = core.handle(at(0), read(7, 3 * BLOCK_SIZE, BLOCK_SIZE));
     let fetched = core.handle(at(250), Input::BlockFetched(numbered(3)));
@@ -65,7 +65,7 @@ fn missing_block_is_fetched_written_and_then_answered() {
 
 #[test]
 fn events_tell_what_happened_to_a_read() {
-    let mut core = Core::new(IMAGE_SIZE);
+    let mut core = Core::new(&[IMAGE_SIZE]);
     let inputs = [
         (0, read(7, 0, 1)),
         (250, Input::BlockFetched(numbered(0))),
@@ -134,7 +134,7 @@ fn only_missing_blocks_are_fetched() {
 
 #[test]
 fn two_readers_of_one_block_share_the_fetch() {
-    let mut core = Core::new(IMAGE_SIZE);
+    let mut core = Core::new(&[IMAGE_SIZE]);
     core.handle(at(0), read(1, 0, 10));
 
     let while_fetching = core.handle(at(100), read(2, 20, 10));
@@ -173,7 +173,7 @@ fn two_readers_of_one_block_share_the_fetch() {
 
 #[test]
 fn waiting_counts_as_line_while_any_block_is_on_the_way() {
-    let mut core = Core::new(IMAGE_SIZE);
+    let mut core = Core::new(&[IMAGE_SIZE]);
     core.handle(at(0), read(1, 0, 2 * BLOCK_SIZE));
     core.handle(at(100), Input::BlockFetched(numbered(0)));
 
@@ -196,7 +196,7 @@ fn waiting_counts_as_line_while_any_block_is_on_the_way() {
 
 #[test]
 fn read_over_the_end_stops_at_the_last_block() {
-    let mut core = Core::new(IMAGE_SIZE);
+    let mut core = Core::new(&[IMAGE_SIZE]);
 
     let step = core.handle(at(0), read(1, 10 * BLOCK_SIZE, u64::MAX));
 
@@ -206,7 +206,7 @@ fn read_over_the_end_stops_at_the_last_block() {
 #[test]
 fn read_without_bytes_is_answered_at_once() {
     for (offset, length) in [(0, 0), (IMAGE_SIZE, 1), (u64::MAX, u64::MAX)] {
-        let mut core = Core::new(IMAGE_SIZE);
+        let mut core = Core::new(&[IMAGE_SIZE]);
 
         let step = core.handle(at(0), read(1, offset, length));
 
@@ -217,7 +217,7 @@ fn read_without_bytes_is_answered_at_once() {
 #[test]
 #[should_panic(expected = "ReadId(1) is already waiting")]
 fn read_id_is_not_reused_while_it_waits() {
-    let mut core = Core::new(IMAGE_SIZE);
+    let mut core = Core::new(&[IMAGE_SIZE]);
     core.handle(at(0), read(1, 0, 1));
     core.handle(at(0), read(1, 0, 1));
 }
@@ -225,13 +225,13 @@ fn read_id_is_not_reused_while_it_waits() {
 #[test]
 #[should_panic(expected = "a fetched block was requested")]
 fn block_nobody_asked_for_is_refused() {
-    Core::new(IMAGE_SIZE).handle(at(0), Input::BlockFetched(numbered(0)));
+    Core::new(&[IMAGE_SIZE]).handle(at(0), Input::BlockFetched(numbered(0)));
 }
 
 #[test]
 #[should_panic(expected = "number: 0")]
 fn block_is_not_fetched_twice() {
-    let mut core = Core::new(IMAGE_SIZE);
+    let mut core = Core::new(&[IMAGE_SIZE]);
     core.handle(at(0), read(1, 0, 1));
     core.handle(at(1), Input::BlockFetched(numbered(0)));
     core.handle(at(2), Input::BlockFetched(numbered(0)));
@@ -240,7 +240,7 @@ fn block_is_not_fetched_twice() {
 #[test]
 #[should_panic(expected = "number: 0")]
 fn block_is_not_written_before_it_is_fetched() {
-    let mut core = Core::new(IMAGE_SIZE);
+    let mut core = Core::new(&[IMAGE_SIZE]);
     core.handle(at(0), read(1, 0, 1));
     core.handle(at(1), Input::BlockWritten(numbered(0)));
 }

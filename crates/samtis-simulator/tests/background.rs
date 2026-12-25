@@ -52,7 +52,7 @@ fn urgent_read_waits_at_most_one_round_trip_and_a_second() {
     let mut waits: Vec<Duration> = (0..10)
         .flat_map(|run| {
             let conditions = conditions(scattered_reads(run));
-            waits_for_the_line(&run_in(&conditions, run, &mut Core::new(0)).unwrap())
+            waits_for_the_line(&run_in(&conditions, run, &mut Core::new(&[])).unwrap())
         })
         .collect();
     waits.sort_unstable();
@@ -67,7 +67,7 @@ fn urgent_read_waits_at_most_one_round_trip_and_a_second() {
 
 #[test]
 fn background_uses_nearly_the_whole_line() {
-    let report = run_in(&conditions(Vec::new()), 1, &mut Core::new(0)).unwrap();
+    let report = run_in(&conditions(Vec::new()), 1, &mut Core::new(&[])).unwrap();
 
     let last_block = report
         .events
@@ -100,7 +100,7 @@ fn problem_with(damage: impl FnMut(&mut Step)) -> Problem {
 }
 
 fn problem_in(conditions: &Conditions, damage: impl FnMut(&mut Step)) -> Problem {
-    let core = Core::new(0);
+    let core = Core::new(&[]);
     run_in(conditions, 1, &mut Damaged { core, damage })
         .unwrap_err()
         .problem

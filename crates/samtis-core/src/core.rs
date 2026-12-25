@@ -39,27 +39,29 @@ impl PendingRead {
     }
 }
 
-const ONLY_IMAGE: ImageId = ImageId(0);
-
 pub struct Core {
-    image: Image,
+    images: Vec<Image>,
     pending_blocks: BTreeMap<Block, PendingBlock>,
     pending_reads: BTreeMap<ReadId, PendingRead>,
     background: Option<Background>,
 }
 
 impl Core {
-    pub fn new(image_size: u64) -> Self {
-        Self::resume(image_size, [])
+    pub fn new(image_sizes: &[u64]) -> Self {
+        Self::resume(image_sizes, [])
     }
 
-    pub fn resume(image_size: u64, saved: impl IntoIterator<Item = Block>) -> Self {
-        let mut image = Image::new(ONLY_IMAGE, image_size);
+    pub fn resume(image_sizes: &[u64], saved: impl IntoIterator<Item = Block>) -> Self {
+        let mut images: Vec<Image> = image_sizes
+            .iter()
+            .enumerate()
+            .map(|(position, &size)| Image::new(ImageId(position), size))
+            .collect();
         for block in saved {
-            image.here.insert(block);
+            images[block.image.0].here.insert(block);
         }
         Self {
-            image,
+            images,
             pending_blocks: BTreeMap::new(),
             pending_reads: BTreeMap::new(),
             background: None,
@@ -80,9 +82,13 @@ impl Core {
             }
             Input::BlockFetched(block) => self.block_fetched(now, block, &mut step),
             Input::BlockWritten(block) => self.block_written(now, block, &mut step),
-            Input::DataSynced(_) => self.image.saver.data_synced(now, &mut step),
-            Input::AddedToMap(_) => self.image.saver.added_to_map(now, &mut step),
-            Input::Woke => self.image.saver.start_if_due(now, &mut step),
+            Input::DataSynced(image) => self.images[image.0].saver.data_synced(now, &mut step),
+            Input::AddedToMap(image) => self.images[image.0].saver.added_to_map(now, &mut step),
+            Input::Woke => {
+                for image in &mut self.images {
+                    image.saver.start_if_due(now, &mut step);
+                }
+            }
         }
         self.fetch_in_background(now, &mut step);
         step
@@ -113,9 +119,9 @@ impl Core {
             counted_until: now,
             waited: Waited::default(),
         };
-        for number in self.image.blocks_of(offset, length) {
+        for number in self.images[image.0].blocks_of(offset, length) {
             let block = Block { image, number };
-            if self.image.here.contains(block) {
+            if self.images[image.0].here.contains(block) {
                 continue;
             }
             if let Some(pending_block) = self.pending_blocks.get_mut(&block) {
@@ -148,43 +154,48 @@ impl Core {
         let Some(background) = &mut self.background else {
             return;
         };
-        let block_count = self.image.block_count();
         if self.pending_reads.values().any(|read| read.fetching > 0) {
-            background.hold(now, block_count, step);
+            if self.images.iter().any(Image::has_background_work) {
+                background.hold(now, step);
+            }
             return;
         }
         background.release(now, step);
-        while let Some(piece) = background.next_piece(now, block_count, |number| {
-            let image = ONLY_IMAGE;
-            let block = Block { image, number };
-            !self.image.here.contains(block) && !self.pending_blocks.contains_key(&block)
-        }) {
-            let image = ONLY_IMAGE;
-            let first = Block {
-                image,
-                number: piece.start,
+        for (position, image) in self.images.iter_mut().enumerate() {
+            let block_count = image.block_count();
+            let numbered = |number| Block {
+                image: ImageId(position),
+                number,
             };
-            let count = piece.end - piece.start;
-            for number in piece {
-                self.pending_blocks.insert(
-                    Block { image, number },
-                    PendingBlock {
-                        stage: Stage::Fetching,
-                        in_background: true,
-                        readers: Vec::new(),
+            while let Some(piece) =
+                background.next_piece(now, &mut image.next_in_background, block_count, |number| {
+                    let block = numbered(number);
+                    !image.here.contains(block) && !self.pending_blocks.contains_key(&block)
+                })
+            {
+                let first = numbered(piece.start);
+                let count = piece.end - piece.start;
+                for block in piece.map(numbered) {
+                    self.pending_blocks.insert(
+                        block,
+                        PendingBlock {
+                            stage: Stage::Fetching,
+                            in_background: true,
+                            readers: Vec::new(),
+                        },
+                    );
+                }
+                step.actions
+                    .push(Action::FetchInBackground { first, count });
+                step.report(
+                    now,
+                    EventKind::BackgroundRequested {
+                        first,
+                        count,
+                        in_flight: background.in_flight(),
                     },
                 );
             }
-            step.actions
-                .push(Action::FetchInBackground { first, count });
-            step.report(
-                now,
-                EventKind::BackgroundRequested {
-                    first,
-                    count,
-                    in_flight: background.in_flight(),
-                },
-            );
         }
     }
 
@@ -204,7 +215,7 @@ impl Core {
         step.actions.push(Action::Write(block));
         step.report(now, EventKind::BlockFetched(block));
         if let Some(background) = &mut self.background {
-            background.measure(now, self.image.length_of(block), step);
+            background.measure(now, self.images[block.image.0].length_of(block), step);
             if pending_block.in_background {
                 background.block_arrived();
             }
@@ -217,7 +228,7 @@ impl Core {
             .remove(&block)
             .expect("a written block was fetched");
         assert_eq!(pending_block.stage, Stage::Writing, "{block:?}");
-        self.image.here.insert(block);
+        self.images[block.image.0].here.insert(block);
         step.report(now, EventKind::BlockWritten(block));
         for read in pending_block.readers {
             let pending_read = waiting(&mut self.pending_reads, read);
@@ -225,7 +236,9 @@ impl Core {
             pending_read.writing -= 1;
             self.answer_if_ready(now, read, step);
         }
-        self.image.saver.block_written(now, block, step);
+        self.images[block.image.0]
+            .saver
+            .block_written(now, block, step);
     }
 
     fn answer_if_ready(&mut self, now: Duration, read: ReadId, step: &mut Step) {
