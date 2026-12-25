@@ -300,7 +300,10 @@ fn wrong_waiting_time_is_found() {
 fn block_added_to_the_map_before_its_sync_is_found() {
     let problem = problem_with(|input, step| {
         if let Input::BlockWritten(block) = input {
-            step.actions.push(Action::AddToMap(vec![block]));
+            step.actions.push(Action::AddToMap {
+                image: block.image,
+                blocks: vec![block],
+            });
         }
     });
 
@@ -481,8 +484,11 @@ fn every_wrong_number_in_an_event_is_found() {
             }
         },
         |kind, _| {
-            if let EventKind::BackgroundRequested { in_flight, .. } = kind {
-                *in_flight += 1
+            if let EventKind::BackgroundRequested {
+                blocks_in_flight, ..
+            } = kind
+            {
+                *blocks_in_flight += 1
             }
         },
         |kind, more| {
@@ -496,8 +502,11 @@ fn every_wrong_number_in_an_event_is_found() {
             }
         },
         |kind, _| {
-            if let EventKind::SpeedMeasured { bytes_per_second } = kind {
-                *bytes_per_second *= 4
+            if let EventKind::SpeedMeasured {
+                average_bytes_per_second,
+            } = kind
+            {
+                *average_bytes_per_second *= 4
             }
         },
         |kind, _| {

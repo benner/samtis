@@ -78,7 +78,7 @@ impl Core {
                 offset,
                 length,
             } => self.read_arrived(now, image, read, offset, length, &mut step),
-            Input::BackgroundStarted => {
+            Input::StartBackground => {
                 self.background.get_or_insert_default();
             }
             Input::BlockFetched(block) => self.block_fetched(now, block, &mut step),
@@ -197,7 +197,7 @@ impl Core {
                     EventKind::BackgroundRequested {
                         first,
                         count,
-                        in_flight: background.in_flight(),
+                        blocks_in_flight: background.blocks_in_flight(),
                     },
                 );
             }

@@ -59,7 +59,7 @@ impl SteadyLine {
             waiting: Vec::new(),
             now: at(0),
         };
-        line.give(Input::BackgroundStarted);
+        line.give(Input::StartBackground);
         line
     }
 
@@ -97,15 +97,15 @@ fn nothing_is_fetched_before_the_background_is_started() {
 fn background_starts_small_and_in_order() {
     let mut core = Core::new(&[IMAGE_SIZE]);
 
-    let started = core.handle(at(0), Input::BackgroundStarted);
-    let started_again = core.handle(at(1), Input::BackgroundStarted);
+    let started = core.handle(at(0), Input::StartBackground);
+    let started_again = core.handle(at(1), Input::StartBackground);
 
     assert_eq!(pieces(&started), [(0, 1), (1, 1), (2, 1), (3, 1)]);
     assert_eq!(started_again, Step::default());
-    let requested = [1, 2, 3, 4].map(|in_flight| EventKind::BackgroundRequested {
-        first: numbered(in_flight - 1),
+    let requested = [1, 2, 3, 4].map(|blocks_in_flight| EventKind::BackgroundRequested {
+        first: numbered(blocks_in_flight - 1),
         count: 1,
-        in_flight,
+        blocks_in_flight,
     });
     assert_eq!(kinds(started), requested);
 }
@@ -113,7 +113,7 @@ fn background_starts_small_and_in_order() {
 #[test]
 fn next_piece_is_requested_when_there_is_room_for_it() {
     let mut core = Core::new(&[IMAGE_SIZE]);
-    core.handle(at(0), Input::BackgroundStarted);
+    core.handle(at(0), Input::StartBackground);
 
     let fetched = core.handle(at(10), Input::BlockFetched(numbered(0)));
     let written = core.handle(at(11), Input::BlockWritten(numbered(0)));
@@ -128,7 +128,7 @@ fn blocks_that_are_here_or_on_the_way_are_skipped() {
     core.handle(at(0), read(4));
     arrive(&mut core, at(5), 4);
 
-    let started = core.handle(at(6), Input::BackgroundStarted);
+    let started = core.handle(at(6), Input::StartBackground);
     arrive(&mut core, at(7), 2);
     let later = arrive(&mut core, at(8), 5);
 
@@ -147,7 +147,9 @@ fn half_a_second_and_one_round_trip_of_the_line_are_on_the_way() {
         .into_iter()
         .flat_map(kinds)
         .filter_map(|kind| match kind {
-            EventKind::SpeedMeasured { bytes_per_second } => Some(bytes_per_second),
+            EventKind::SpeedMeasured {
+                average_bytes_per_second,
+            } => Some(average_bytes_per_second),
             _ => None,
         })
         .collect();
@@ -180,7 +182,7 @@ fn window_follows_a_line_that_gets_slower() {
 #[test]
 fn background_waits_while_a_read_waits_for_the_line() {
     let mut core = Core::new(&[IMAGE_SIZE]);
-    core.handle(at(0), Input::BackgroundStarted);
+    core.handle(at(0), Input::StartBackground);
 
     let arrived = core.handle(at(10), read(900));
     let held = (0..4).map(|block| arrive(&mut core, at(20), block));
@@ -197,7 +199,7 @@ fn background_waits_while_a_read_waits_for_the_line() {
 #[test]
 fn read_waits_for_a_block_that_the_background_already_requested() {
     let mut core = Core::new(&[IMAGE_SIZE]);
-    core.handle(at(0), Input::BackgroundStarted);
+    core.handle(at(0), Input::StartBackground);
 
     let arrived = core.handle(at(10), read(3));
     core.handle(at(50), Input::BlockFetched(numbered(3)));
@@ -223,7 +225,7 @@ fn whole_image_is_fetched_once_and_in_order() {
 #[test]
 fn background_with_nothing_left_to_request_is_not_held() {
     let mut core = Core::new(&[3 * BLOCK_SIZE]);
-    core.handle(at(0), Input::BackgroundStarted);
+    core.handle(at(0), Input::StartBackground);
 
     let arrived = core.handle(at(10), read(2));
 
@@ -233,7 +235,7 @@ fn background_with_nothing_left_to_request_is_not_held() {
 #[test]
 fn urgent_blocks_do_not_make_room_for_the_background() {
     let mut core = Core::new(&[IMAGE_SIZE]);
-    core.handle(at(0), Input::BackgroundStarted);
+    core.handle(at(0), Input::StartBackground);
     core.handle(at(1), read(900));
     core.handle(at(1), read(901));
 
@@ -246,7 +248,7 @@ fn urgent_blocks_do_not_make_room_for_the_background() {
 #[test]
 fn time_without_background_requests_does_not_count_for_the_speed() {
     let mut core = Core::new(&[IMAGE_SIZE]);
-    core.handle(at(0), Input::BackgroundStarted);
+    core.handle(at(0), Input::StartBackground);
     core.handle(at(10), read(900));
     for block in 0..4 {
         arrive(&mut core, at(100), block);
@@ -265,21 +267,23 @@ fn time_without_background_requests_does_not_count_for_the_speed() {
 #[test]
 fn short_last_block_counts_with_its_real_size() {
     let mut core = Core::new(&[3 * BLOCK_SIZE + 1]);
-    core.handle(at(0), Input::BackgroundStarted);
+    core.handle(at(0), Input::StartBackground);
     for block in 0..3 {
         arrive(&mut core, at(100), block);
     }
 
     let last = arrive(&mut core, at(1_000), 3);
 
-    let bytes_per_second = 3 * BLOCK_SIZE + 1;
-    assert!(kinds(last).contains(&EventKind::SpeedMeasured { bytes_per_second }));
+    let average_bytes_per_second = 3 * BLOCK_SIZE + 1;
+    assert!(kinds(last).contains(&EventKind::SpeedMeasured {
+        average_bytes_per_second
+    }));
 }
 
 #[test]
 fn blocks_that_wait_for_the_disk_leave_no_room_for_new_ones() {
     let mut core = Core::new(&[IMAGE_SIZE]);
-    core.handle(at(0), Input::BackgroundStarted);
+    core.handle(at(0), Input::StartBackground);
 
     let fetched: Vec<_> = (0..4)
         .flat_map(|block| {
@@ -296,7 +300,7 @@ fn blocks_that_wait_for_the_disk_leave_no_room_for_new_ones() {
 #[test]
 fn only_a_shorter_round_trip_is_reported() {
     let mut core = Core::new(&[IMAGE_SIZE]);
-    core.handle(at(0), Input::BackgroundStarted);
+    core.handle(at(0), Input::StartBackground);
 
     let round_trips = [(300, 0), (310, 1), (500, 4), (600, 5)].map(|(milliseconds, block)| {
         let step = arrive(&mut core, at(milliseconds), block);
@@ -331,12 +335,14 @@ fn part_of_a_block_still_makes_the_window_one_block_larger() {
 #[test]
 fn urgent_blocks_count_for_the_speed() {
     let mut core = Core::new(&[IMAGE_SIZE]);
-    core.handle(at(0), Input::BackgroundStarted);
+    core.handle(at(0), Input::StartBackground);
     core.handle(at(0), read(900));
     core.handle(at(250), Input::BlockFetched(numbered(900)));
 
     let step = core.handle(at(500), Input::BlockFetched(numbered(0)));
 
-    let bytes_per_second = 4 * BLOCK_SIZE;
-    assert!(kinds(step).contains(&EventKind::SpeedMeasured { bytes_per_second }));
+    let average_bytes_per_second = 4 * BLOCK_SIZE;
+    assert!(kinds(step).contains(&EventKind::SpeedMeasured {
+        average_bytes_per_second
+    }));
 }
