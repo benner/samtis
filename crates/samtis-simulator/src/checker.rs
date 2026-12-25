@@ -1,0 +1,150 @@
+use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Range;
+use std::time::Duration;
+
+use samtis_core::{BLOCK_SIZE, Block, Event, EventKind, ReadId, Waited};
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Problem {
+    FetchedTwice(Block),
+    FetchedWithoutReader(Block),
+    FetchNotReported(Block),
+    WrongBytes(ReadId),
+    UnexpectedAnswer(ReadId),
+    NeverAnswered(ReadId),
+    AnswerNotReported(ReadId),
+    WrongWait {
+        read: ReadId,
+        reported: Waited,
+        real: Waited,
+    },
+}
+
+struct Read {
+    bytes: Range<u64>,
+    arrived: Duration,
+    answered: Option<Waited>,
+    reported: bool,
+}
+
+#[derive(Default)]
+pub(crate) struct Checker {
+    reads: BTreeMap<ReadId, Read>,
+    requested: BTreeSet<Block>,
+    reported_requests: BTreeSet<Block>,
+    fetched: BTreeMap<Block, Duration>,
+}
+
+impl Checker {
+    pub(crate) fn read_arrived(&mut self, now: Duration, read: ReadId, bytes: Range<u64>) {
+        self.reads.insert(
+            read,
+            Read {
+                bytes,
+                arrived: now,
+                answered: None,
+                reported: false,
+            },
+        );
+    }
+
+    pub(crate) fn fetch_requested(&mut self, block: Block) -> Result<(), Problem> {
+        if !self.requested.insert(block) {
+            return Err(Problem::FetchedTwice(block));
+        }
+        let wanted = self
+            .reads
+            .values()
+            .any(|read| read.answered.is_none() && blocks(&read.bytes).contains(&block.0));
+        if wanted {
+            Ok(())
+        } else {
+            Err(Problem::FetchedWithoutReader(block))
+        }
+    }
+
+    pub(crate) fn block_fetched(&mut self, now: Duration, block: Block) {
+        self.fetched.insert(block, now);
+    }
+
+    pub(crate) fn read_answered(
+        &mut self,
+        now: Duration,
+        id: ReadId,
+        disk: &[u8],
+        original: &[u8],
+    ) -> Result<(), Problem> {
+        let read = self
+            .reads
+            .get_mut(&id)
+            .filter(|read| read.answered.is_none())
+            .ok_or(Problem::UnexpectedAnswer(id))?;
+        let last_fetch = self
+            .fetched
+            .iter()
+            .filter(|(block, _)| blocks(&read.bytes).contains(&block.0))
+            .map(|(_, fetched)| *fetched)
+            .max()
+            .unwrap_or_default()
+            .max(read.arrived);
+        read.answered = Some(Waited {
+            line: last_fetch - read.arrived,
+            disk: now - last_fetch,
+        });
+        let bytes = read.bytes.start as usize..read.bytes.end as usize;
+        if disk[bytes.clone()] == original[bytes] {
+            Ok(())
+        } else {
+            Err(Problem::WrongBytes(id))
+        }
+    }
+
+    pub(crate) fn event(&mut self, event: Event) -> Result<(), Problem> {
+        match event.kind {
+            EventKind::FetchRequested { block, .. } => {
+                self.reported_requests.insert(block);
+                Ok(())
+            }
+            EventKind::ReadAnswered { read, waited } => self.answer_reported(read, waited),
+            _ => Ok(()),
+        }
+    }
+
+    fn answer_reported(&mut self, id: ReadId, reported: Waited) -> Result<(), Problem> {
+        let unexpected = Problem::UnexpectedAnswer(id);
+        let read = self.reads.get_mut(&id).ok_or(unexpected)?;
+        let real = read.answered.ok_or(unexpected)?;
+        if reported != real {
+            return Err(Problem::WrongWait {
+                read: id,
+                reported,
+                real,
+            });
+        }
+        read.reported = true;
+        Ok(())
+    }
+
+    pub(crate) fn finished(&self) -> Result<(), Problem> {
+        if let Some(block) = self.requested.difference(&self.reported_requests).next() {
+            return Err(Problem::FetchNotReported(*block));
+        }
+        for (id, read) in &self.reads {
+            if read.answered.is_none() {
+                return Err(Problem::NeverAnswered(*id));
+            }
+            if !read.reported {
+                return Err(Problem::AnswerNotReported(*id));
+            }
+        }
+        Ok(())
+    }
+}
+
+fn blocks(bytes: &Range<u64>) -> Range<u64> {
+    if bytes.is_empty() {
+        0..0
+    } else {
+        bytes.start / BLOCK_SIZE..bytes.end.div_ceil(BLOCK_SIZE)
+    }
+}
