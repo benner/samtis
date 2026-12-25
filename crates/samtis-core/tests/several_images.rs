@@ -224,3 +224,27 @@ fn block_of_the_second_image_is_read_again_without_a_fetch() {
     assert_eq!(first.actions.len(), 1);
     assert_eq!(again.actions, [Action::Answer(ReadId(2))]);
 }
+
+#[test]
+fn background_is_not_held_when_the_rest_is_saved() {
+    let saved = [
+        Block {
+            image: DISK_C,
+            number: 5,
+        },
+        Block {
+            image: DISK_D,
+            number: 0,
+        },
+    ];
+    let mut core = Core::resume(&[6 * BLOCK_SIZE, BLOCK_SIZE], saved);
+    core.handle(at(0), Input::BackgroundStarted);
+
+    let with_one_block_left = core.handle(at(10), read(1, DISK_C, 0));
+    write(&mut core, at(20), DISK_C, 0);
+    let with_nothing_left = core.handle(at(30), read(2, DISK_C, 1));
+
+    let is_held = |step: &Step| kinds(step).contains(&EventKind::BackgroundHeld);
+    assert!(is_held(&with_one_block_left));
+    assert!(!is_held(&with_nothing_left));
+}

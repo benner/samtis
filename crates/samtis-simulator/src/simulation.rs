@@ -9,6 +9,7 @@ use crate::disk::{Crash, Interrupted};
 use crate::image::Image;
 use crate::program::Program;
 use crate::random::Random;
+use crate::telemetry::Telemetry;
 
 const STEP_LIMIT: u64 = 10_000;
 
@@ -62,6 +63,7 @@ struct World {
     schedule: BTreeMap<(Duration, u64), Happening>,
     scheduled: u64,
     checker: Checker,
+    telemetry: Telemetry,
     in_background: bool,
     report: Report,
 }
@@ -89,6 +91,7 @@ impl World {
             schedule: BTreeMap::new(),
             scheduled: 0,
             checker: Checker::new(conditions),
+            telemetry: Telemetry::new(conditions.bytes_per_second),
             in_background: conditions.in_background,
             report: Report::default(),
         };
@@ -134,6 +137,7 @@ impl World {
     }
 
     fn apply(&mut self, input: Input) {
+        self.telemetry.input(self.now, input);
         match input {
             Input::ReadArrived {
                 image,
@@ -168,6 +172,7 @@ impl World {
         let map = self.map();
         let unsaved_blocks = self.checker.unsaved_blocks(&map);
         self.checker.restarted(&map)?;
+        self.telemetry.restarted();
         self.schedule.retain(|_, happening| {
             matches!(
                 happening,
@@ -197,6 +202,7 @@ impl World {
 
     fn follow(&mut self, step: Step) -> Result<(), Problem> {
         for action in step.actions {
+            self.telemetry.action(self.now, &action);
             match action {
                 Action::Fetch(block) => {
                     self.checker.fetch_requested(block)?;
@@ -233,11 +239,13 @@ impl World {
                 }
             }
         }
+        let line = self.checker.line();
         for event in step.events {
             self.checker.event(event)?;
+            self.telemetry.event(self.now, event, line)?;
             self.report.events.push(event);
         }
-        Ok(())
+        self.telemetry.step_finished(line)
     }
 
     fn run(mut self, seed: u64, program: &mut dyn Program) -> Result<Report, Failure> {
