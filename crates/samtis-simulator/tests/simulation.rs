@@ -1,8 +1,11 @@
 use std::sync::LazyLock;
 use std::time::Duration;
 
-use samtis_core::{Action, Block, Core, EventKind, Input, ReadId, Step};
-use samtis_simulator::{Crash, Failure, Problem, Program, Report, Restart, run, run_with};
+use samtis_core::{Action, BLOCK_SIZE, Block, Core, EventKind, Input, ReadId, Step};
+use samtis_simulator::{
+    Conditions, Crash, Failure, PlannedRead, Problem, Program, Report, Restart, run, run_in,
+    run_with,
+};
 
 const SEEDS: u64 = 1_000;
 
@@ -328,4 +331,33 @@ fn fetch_event_that_is_missing_before_a_crash_is_found() {
 
     assert!(matches!(failure.problem, Problem::FetchNotReported(_)));
     assert_eq!(failure.at, RUNS[seed].restarts[0].at);
+}
+
+#[test]
+fn run_follows_the_given_conditions() {
+    let conditions = Conditions {
+        image_size: 10 * BLOCK_SIZE,
+        delay: Duration::from_millis(40),
+        bytes_per_second: BLOCK_SIZE * 100,
+        in_background: false,
+        reads: vec![PlannedRead {
+            at: Duration::from_secs(1),
+            offset: BLOCK_SIZE,
+            length: BLOCK_SIZE,
+        }],
+        crashes: vec![(Duration::from_secs(20), Crash::Kill)],
+    };
+
+    let report = run_in(&conditions, 1, &mut Core::new(0)).unwrap();
+
+    let fetched: Vec<_> = report
+        .events
+        .iter()
+        .filter(|event| matches!(event.kind, EventKind::BlockFetched(_)))
+        .map(|event| (event.at, event.kind))
+        .collect();
+    let arrival = Duration::from_millis(1_050);
+    assert_eq!(fetched, [(arrival, EventKind::BlockFetched(Block(1)))]);
+    assert_eq!(report.restarts[0].at, Duration::from_secs(20));
+    assert_eq!(report.restarts[0].saved_blocks, 1);
 }

@@ -1,14 +1,14 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
-use samtis_core::{Action, BLOCK_SIZE, Block, Core, Event, Input, ReadId, SAVE_INTERVAL, Step};
+use samtis_core::{Action, Block, Core, Event, Input, ReadId, Step};
 
 use crate::checker::{Checker, Problem};
+use crate::conditions::Conditions;
 use crate::disk::{Crash, Disk, Interrupted, bytes_of};
 use crate::program::Program;
 use crate::random::Random;
 
-const PAGE_SIZE: u64 = 4096;
 const STEP_LIMIT: u64 = 10_000;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -66,53 +66,39 @@ struct World {
 }
 
 impl World {
-    fn new(seed: u64) -> Self {
-        let mut random = Random::new(seed);
-        let image_size = random.number(1..=20 * BLOCK_SIZE);
+    fn new(conditions: &Conditions, mut random: Random) -> Self {
         let mut world = Self {
             now: Duration::ZERO,
-            original: random.bytes_without_zero(image_size),
-            disk: Disk::new(image_size),
+            original: random.bytes_without_zero(conditions.image_size),
+            disk: Disk::new(conditions.image_size),
             line: Line {
-                delay: random.microseconds(1_000..=60_000),
-                bytes_per_second: random.number(1_000_000..=10_000_000),
+                delay: conditions.delay,
+                bytes_per_second: conditions.bytes_per_second,
                 busy_until: Duration::ZERO,
             },
             random,
             schedule: BTreeMap::new(),
             scheduled: 0,
             checker: Checker::default(),
-            in_background: false,
+            in_background: conditions.in_background,
             report: Report::default(),
         };
-        world.schedule_reads();
-        world.in_background = world.random.number(0..=1) == 1;
+        for (read, planned) in (0..).zip(&conditions.reads) {
+            let input = Input::ReadArrived {
+                read: ReadId(read),
+                offset: planned.offset,
+                length: planned.length,
+            };
+            world.schedule(planned.at, input);
+        }
+        for &(at, crash) in &conditions.crashes {
+            world.schedule_happening(at, Happening::Crash(crash));
+        }
         world
     }
 
     fn image_size(&self) -> u64 {
         self.original.len() as u64
-    }
-
-    fn schedule_reads(&mut self) {
-        let mut arrival = Duration::ZERO;
-        for read in 0..self.random.number(1..=60) {
-            let longest_pause = [1_500_000, 20_000][self.random.number(0..=4).min(1) as usize];
-            arrival += self.random.microseconds(0..=longest_pause);
-            let unit = [1, PAGE_SIZE][self.random.number(0..=1) as usize];
-            let input = Input::ReadArrived {
-                read: ReadId(read),
-                offset: self.random.number(0..=self.image_size()) / unit * unit,
-                length: self.random.number(0..=4 * BLOCK_SIZE) / unit * unit,
-            };
-            self.schedule(arrival, input);
-        }
-        let end = arrival + SAVE_INTERVAL + SAVE_INTERVAL;
-        for _ in 0..self.random.number(0..=3) {
-            let at = self.random.microseconds(0..=end.as_micros() as u64);
-            let crash = [Crash::Kill, Crash::PowerLoss][self.random.number(0..=1) as usize];
-            self.schedule_happening(at, Happening::Crash(crash));
-        }
     }
 
     fn schedule(&mut self, at: Duration, input: Input) {
@@ -262,5 +248,15 @@ pub fn run(seed: u64) -> Result<Report, Failure> {
 }
 
 pub fn run_with(seed: u64, program: &mut dyn Program) -> Result<Report, Failure> {
-    World::new(seed).run(seed, program)
+    let mut random = Random::new(seed);
+    let conditions = Conditions::random(&mut random);
+    World::new(&conditions, random).run(seed, program)
+}
+
+pub fn run_in(
+    conditions: &Conditions,
+    seed: u64,
+    program: &mut dyn Program,
+) -> Result<Report, Failure> {
+    World::new(conditions, Random::new(seed)).run(seed, program)
 }

@@ -1,10 +1,12 @@
 mod checker;
+mod conditions;
 mod disk;
 mod program;
 mod random;
 mod simulation;
 
 pub use checker::Problem;
+pub use conditions::{Conditions, PlannedRead};
 pub use disk::{Crash, Interrupted};
 pub use program::Program;
-pub use simulation::{Failure, Report, Restart, run, run_with};
+pub use simulation::{Failure, Report, Restart, run, run_in, run_with};
