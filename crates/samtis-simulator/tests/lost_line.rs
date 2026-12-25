@@ -21,6 +21,7 @@ fn conditions(cuts: &[(u64, u64)]) -> Conditions {
         at: milliseconds(at),
         image: DISK_C,
         lasts: milliseconds(lasts),
+        is_silent: false,
     });
     Conditions {
         image_sizes: vec![BLOCK_COUNT * BLOCK_SIZE; 2],
@@ -301,6 +302,55 @@ fn failed_read_that_is_reported_as_answered_is_found() {
     let failure = run_in(&long_cut(), 1, &mut Damaged { core, damage }).unwrap_err();
 
     assert_eq!(failure.problem, Problem::UnexpectedAnswer(ReadId(0)));
+}
+
+fn silent_cut() -> Conditions {
+    let mut conditions = conditions(&[(500, 5_000)]);
+    conditions.cuts[0].is_silent = true;
+    conditions
+}
+
+#[test]
+fn silent_line_is_noticed_and_connected_again() {
+    let report = run_in(&silent_cut(), 1, &mut Core::new(&[])).unwrap();
+
+    let silences: Vec<Duration> = kinds(&report)
+        .filter_map(|kind| match kind {
+            EventKind::LineSilent { silent_for, .. } => Some(silent_for),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(silences, [milliseconds(15_000)]);
+}
+
+#[test]
+fn silent_line_that_nobody_notices_is_found() {
+    for reads in [vec![], vec![read(30_000, DISK_D, 90)]] {
+        let conditions = Conditions {
+            reads,
+            ..silent_cut()
+        };
+        let core = Core::new(&[]);
+        let damage = |_, step: &mut Step| {
+            step.actions
+                .retain(|action| !matches!(action, Action::Disconnect(_)));
+            step.events
+                .retain(|event| !matches!(event.kind, EventKind::LineSilent { .. }));
+        };
+        let failure = run_in(&conditions, 1, &mut Damaged { core, damage }).unwrap_err();
+
+        assert_eq!(failure.problem, Problem::SilentTooLong(DISK_C));
+    }
+}
+
+#[test]
+fn disconnect_of_a_working_line_is_found() {
+    let problem = problem_with(|input, step| {
+        if matches!(input, Input::BlockFetched(_)) {
+            step.actions.push(Action::Disconnect(DISK_C));
+        }
+    });
+    assert_eq!(problem, Problem::DisconnectedTooEarly(DISK_C));
 }
 
 #[test]

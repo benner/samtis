@@ -25,6 +25,15 @@ fn read(read: u64, image: ImageId, number: u64) -> Input {
     }
 }
 
+fn without_timers(step: &Step) -> Vec<Action> {
+    let is_timer = |action: &&Action| matches!(action, Action::WakeAt(_));
+    let actions = step.actions.iter();
+    actions
+        .filter(|action| !is_timer(action))
+        .cloned()
+        .collect()
+}
+
 fn kinds(step: &Step) -> Vec<EventKind> {
     step.events.iter().map(|event| event.kind).collect()
 }
@@ -62,7 +71,7 @@ fn only_blocks_that_were_on_the_way_are_requested_again() {
         [Action::WakeAt(at(11)), Action::WakeAt(at(60))]
     );
     assert_eq!(kinds(&lost), [EventKind::LineLost { image, blocks }]);
-    assert_eq!(ready.actions, [Action::Fetch(in_c(8))]);
+    assert_eq!(without_timers(&ready), [Action::Fetch(in_c(8))]);
     assert_eq!(
         kinds(&ready),
         [
@@ -123,7 +132,7 @@ fn data_that_is_here_can_be_read_while_the_line_is_lost() {
     assert_eq!(here.actions, [Action::Answer(ReadId(1))]);
     assert_eq!(missing.actions, [Action::WakeAt(at(61))]);
     assert_eq!(shared.actions, [Action::WakeAt(at(61))]);
-    assert_eq!(ready.actions, [Action::Fetch(in_c(4))]);
+    assert_eq!(without_timers(&ready), [Action::Fetch(in_c(4))]);
 }
 
 #[test]
@@ -145,7 +154,7 @@ fn background_goes_on_with_the_next_image_and_comes_back() {
         [0, 1, 2, 3].map(|number| (DISK_D, number))
     );
     assert_eq!(woke.actions, [Action::Connect(DISK_C)]);
-    assert_eq!(ready.actions, [Action::Fetch(in_c(2))]);
+    assert_eq!(without_timers(&ready), [Action::Fetch(in_c(2))]);
     assert_eq!(background_blocks(&written), [(DISK_C, 0)]);
 }
 
@@ -216,7 +225,7 @@ fn read_that_waited_longest_goes_first_after_a_reconnect() {
     let ready = reconnect(&mut core, at(3));
 
     let expected = [90, 50, 40, 10].map(|number| Action::Fetch(in_c(number)));
-    assert_eq!(ready.actions, expected);
+    assert_eq!(without_timers(&ready), expected);
 }
 
 fn pause_after(lost: &Step, now: Duration) -> u64 {
@@ -370,7 +379,7 @@ fn block_that_arrives_after_the_cut_is_ignored_and_requested_again() {
         assert_eq!(step.actions, []);
         assert_eq!(kinds(step), [EventKind::LateBlockIgnored(in_c(number))]);
     }
-    assert_eq!(ready.actions, [Action::Fetch(in_c(50))]);
+    assert_eq!(without_timers(&ready), [Action::Fetch(in_c(50))]);
 }
 
 #[test]

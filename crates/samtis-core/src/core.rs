@@ -6,6 +6,7 @@ use core::time::Duration;
 use crate::background::Background;
 use crate::image::Image;
 use crate::lost_line::LostLine;
+use crate::silence::Silence;
 use crate::{Action, Block, EventKind, ImageId, Input, READ_TIME_LIMIT, ReadId, Step, Waited};
 
 #[derive(Debug, Eq, PartialEq)]
@@ -104,8 +105,11 @@ impl Core {
             Input::LineReady(image) => self.line_ready(now, image, &mut step),
             Input::Woke => {
                 self.fail_overdue_reads(now, &mut step);
-                for image in &mut self.images {
+                for (position, image) in self.images.iter_mut().enumerate() {
                     image.saver.start_if_due(now, &mut step);
+                    image
+                        .silence
+                        .check_if_due(now, ImageId(position), &mut step);
                     if let Some(lost_line) = &mut image.lost_line {
                         lost_line.connect_if_due(now, &mut step);
                     }
@@ -173,6 +177,7 @@ impl Core {
                 if !is_lost {
                     step.actions.push(Action::Fetch(block));
                     step.report(now, EventKind::FetchRequested { block, read });
+                    self.images[image.0].silence.blocks_requested(now, 1, step);
                 }
             }
         }
@@ -233,6 +238,7 @@ impl Core {
                 }
                 step.actions
                     .push(Action::FetchInBackground { first, count });
+                image.silence.blocks_requested(now, count, step);
                 step.report(
                     now,
                     EventKind::BackgroundRequested {
@@ -267,6 +273,7 @@ impl Core {
             background.make_room(background_blocks);
         }
         step.report(now, EventKind::LineLost { image, blocks });
+        state.silence = Silence::default();
         state.lost_line = Some(LostLine::new(now, image, &state.trust, step));
         self.fail_overdue_reads(now, step);
         let waiting_since: BTreeSet<Duration> = self
@@ -354,6 +361,7 @@ impl Core {
             let read = pending_block.readers[0];
             step.actions.push(Action::Fetch(block));
             step.report(now, EventKind::FetchRequested { block, read });
+            state.silence.blocks_requested(now, 1, step);
         }
     }
 
@@ -378,6 +386,7 @@ impl Core {
         step.actions.push(Action::Write(block));
         step.report(now, EventKind::BlockFetched(block));
         self.images[block.image.0].trust.block_arrived();
+        self.images[block.image.0].silence.block_arrived(now);
         if let Some(background) = &mut self.background {
             background.measure(now, self.images[block.image.0].length_of(block), step);
             background.round_trip_finished(now, pending_block.requested, step);

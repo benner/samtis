@@ -29,6 +29,15 @@ fn pieces(step: &Step) -> Vec<(ImageId, u64, u64)> {
         .collect()
 }
 
+fn without_timers(step: &Step) -> Vec<Action> {
+    let is_timer = |action: &&Action| matches!(action, Action::WakeAt(_));
+    let actions = step.actions.iter();
+    actions
+        .filter(|action| !is_timer(action))
+        .cloned()
+        .collect()
+}
+
 fn kinds(step: &Step) -> Vec<EventKind> {
     step.events.iter().map(|event| event.kind).collect()
 }
@@ -50,8 +59,8 @@ fn same_block_number_in_two_images_is_not_the_same_block() {
     let written = core.handle(at(20), Input::BlockWritten(in_d));
     let again = core.handle(at(30), read(3, DISK_C, 7));
 
-    assert_eq!(first.actions, [Action::Fetch(in_c)]);
-    assert_eq!(second.actions, [Action::Fetch(in_d)]);
+    assert_eq!(without_timers(&first), [Action::Fetch(in_c)]);
+    assert_eq!(without_timers(&second), [Action::Fetch(in_d)]);
     assert_eq!(written.actions[0], Action::Answer(ReadId(2)));
     assert!(matches!(
         kinds(&written)[1],
@@ -226,7 +235,7 @@ fn block_of_the_second_image_is_read_again_without_a_fetch() {
     write(&mut core, at(10), DISK_D, 50);
     let again = core.handle(at(20), read(2, DISK_D, 50));
 
-    assert_eq!(first.actions.len(), 1);
+    assert_eq!(without_timers(&first).len(), 1);
     assert_eq!(again.actions, [Action::Answer(ReadId(2))]);
 }
 

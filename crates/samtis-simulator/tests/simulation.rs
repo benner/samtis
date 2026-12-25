@@ -180,7 +180,7 @@ fn seeds_reach_large_images_with_crashes_and_blocks_out_of_order() {
 
 #[test]
 fn seeds_reach_lost_lines_at_every_moment() {
-    let mut reached = [0; 7];
+    let mut reached = [0; 8];
     for run in RUNS.iter() {
         let mut lost = BTreeSet::new();
         for event in &run.events {
@@ -204,6 +204,7 @@ fn seeds_reach_lost_lines_at_every_moment() {
                 }
                 EventKind::LateBlockIgnored(_) => reached[5] += 1,
                 EventKind::ReadFailed { .. } => reached[6] += 1,
+                EventKind::LineSilent { .. } => reached[7] += 1,
                 _ => {}
             }
         }
@@ -810,6 +811,7 @@ fn missing_event_about_a_shared_block_is_found() {
         at: Duration::from_millis(1),
         image: IMAGE,
         lasts: Duration::from_secs(5),
+        is_silent: false,
     };
     for cuts in [vec![], vec![cut]] {
         let conditions = Conditions {

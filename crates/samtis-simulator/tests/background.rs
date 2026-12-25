@@ -357,10 +357,18 @@ fn background_that_stops_early_is_found() {
     let mut has_started = false;
     let problem = problem_in(&conditions(Vec::new()), |step| {
         if has_started {
-            step.actions
-                .retain(|action| !matches!(action, Action::FetchInBackground { .. }));
-            step.events
-                .retain(|event| !matches!(event.kind, EventKind::BackgroundRequested { .. }));
+            step.actions.retain(|action| {
+                !matches!(
+                    action,
+                    Action::FetchInBackground { .. } | Action::Disconnect(_)
+                )
+            });
+            step.events.retain(|event| {
+                !matches!(
+                    event.kind,
+                    EventKind::BackgroundRequested { .. } | EventKind::LineSilent { .. }
+                )
+            });
         }
         has_started = true;
     });
