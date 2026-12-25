@@ -64,7 +64,7 @@ fn same_block_number_in_two_images_is_not_the_same_block() {
 fn background_takes_the_images_in_the_given_order() {
     let mut core = Core::new(&[3 * BLOCK_SIZE, 0, IMAGE_SIZE]);
 
-    let started = core.handle(at(0), Input::BackgroundStarted);
+    let started = core.handle(at(0), Input::StartBackground);
     let next = write(&mut core, at(10), DISK_C, 0);
 
     assert_eq!(
@@ -83,7 +83,7 @@ fn background_takes_the_images_in_the_given_order() {
 fn all_images_share_one_limit() {
     let mut core = Core::new(&[BLOCK_SIZE; 10]);
 
-    let started = core.handle(at(0), Input::BackgroundStarted);
+    let started = core.handle(at(0), Input::StartBackground);
 
     let requested: Vec<usize> = pieces(&started)
         .into_iter()
@@ -95,7 +95,7 @@ fn all_images_share_one_limit() {
 #[test]
 fn read_of_one_image_holds_the_background_of_another() {
     let mut core = Core::new(&[IMAGE_SIZE, IMAGE_SIZE]);
-    core.handle(at(0), Input::BackgroundStarted);
+    core.handle(at(0), Input::StartBackground);
 
     let arrived = core.handle(at(10), read(1, DISK_D, 50));
     let held = (0..4).flat_map(|number| {
@@ -122,7 +122,7 @@ fn read_of_one_image_holds_the_background_of_another() {
 fn background_is_held_only_while_an_image_has_blocks_left_to_request() {
     for (last_size, is_held) in [(BLOCK_SIZE, false), (IMAGE_SIZE, true)] {
         let mut core = Core::new(&[BLOCK_SIZE, last_size]);
-        core.handle(at(0), Input::BackgroundStarted);
+        core.handle(at(0), Input::StartBackground);
 
         let arrived = core.handle(at(10), read(1, DISK_C, 0));
 
@@ -152,7 +152,12 @@ fn every_image_is_saved_on_its_own() {
         kinds(&woke),
         [DISK_C, DISK_D].map(|image| EventKind::SaveStarted { image, blocks: 1 })
     );
-    let added = |image, number| [Action::AddToMap(vec![Block { image, number }])];
+    let added = |image, number| {
+        [Action::AddToMap {
+            image,
+            blocks: vec![Block { image, number }],
+        }]
+    };
     assert_eq!(synced.actions, added(DISK_D, 2));
     assert_eq!(
         kinds(&finished),
@@ -174,7 +179,7 @@ fn saved_blocks_belong_to_their_own_image() {
     });
     let mut core = Core::resume(&[BLOCK_SIZE, IMAGE_SIZE], saved);
 
-    let started = core.handle(at(0), Input::BackgroundStarted);
+    let started = core.handle(at(0), Input::StartBackground);
 
     assert_eq!(
         pieces(&started),
@@ -190,7 +195,7 @@ fn saved_blocks_belong_to_their_own_image() {
 #[test]
 fn speed_counts_the_real_size_of_the_last_block_of_each_image() {
     let mut core = Core::new(&[BLOCK_SIZE, 1]);
-    core.handle(at(0), Input::BackgroundStarted);
+    core.handle(at(0), Input::StartBackground);
     core.handle(
         at(500),
         Input::BlockFetched(Block {
@@ -209,7 +214,7 @@ fn speed_counts_the_real_size_of_the_last_block_of_each_image() {
 
     let average = u64::midpoint(2 * BLOCK_SIZE, 2);
     assert!(kinds(&last).contains(&EventKind::SpeedMeasured {
-        bytes_per_second: average
+        average_bytes_per_second: average
     }));
 }
 
@@ -238,7 +243,7 @@ fn background_is_not_held_when_the_rest_is_saved() {
         },
     ];
     let mut core = Core::resume(&[6 * BLOCK_SIZE, BLOCK_SIZE], saved);
-    core.handle(at(0), Input::BackgroundStarted);
+    core.handle(at(0), Input::StartBackground);
 
     let with_one_block_left = core.handle(at(10), read(1, DISK_C, 0));
     write(&mut core, at(20), DISK_C, 0);

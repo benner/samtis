@@ -168,7 +168,7 @@ impl World {
             }
             Input::DataSynced(image) => self.images[image.0].disk.finish_sync(),
             Input::AddedToMap(image) => self.images[image.0].disk.finish_adding_to_map(),
-            Input::BackgroundStarted | Input::Woke => {}
+            Input::StartBackground | Input::Woke => {}
         }
     }
 
@@ -207,7 +207,7 @@ impl World {
         let sizes: Vec<u64> = self.images.iter().map(Image::size).collect();
         program.start(&sizes, self.map().into_iter().collect());
         if self.in_background {
-            self.schedule(self.now, Input::BackgroundStarted);
+            self.schedule(self.now, Input::StartBackground);
         }
     }
 
@@ -239,8 +239,7 @@ impl World {
                     let synced = self.now + self.random.microseconds(0..=3_000_000);
                     self.schedule(synced, Input::DataSynced(image));
                 }
-                Action::AddToMap(blocks) => {
-                    let image = blocks[0].image;
+                Action::AddToMap { image, blocks } => {
                     self.images[image.0].disk.start_adding_to_map(blocks)?;
                     let written = self.now + self.random.microseconds(0..=1_000_000);
                     self.schedule(written, Input::AddedToMap(image));

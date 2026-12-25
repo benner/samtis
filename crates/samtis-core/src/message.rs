@@ -21,7 +21,7 @@ pub enum Input {
         offset: u64,
         length: u64,
     },
-    BackgroundStarted,
+    StartBackground,
     BlockFetched(Block),
     BlockWritten(Block),
     DataSynced(ImageId),
@@ -36,7 +36,7 @@ pub enum Action {
     Write(Block),
     Answer(ReadId),
     SyncData(ImageId),
-    AddToMap(Vec<Block>),
+    AddToMap { image: ImageId, blocks: Vec<Block> },
     WakeAt(Duration),
 }
 
@@ -71,7 +71,7 @@ pub enum EventKind {
     BackgroundRequested {
         first: Block,
         count: u64,
-        in_flight: u64,
+        blocks_in_flight: u64,
     },
     BackgroundHeld,
     BackgroundReleased {
@@ -81,7 +81,7 @@ pub enum EventKind {
         shortest: Duration,
     },
     SpeedMeasured {
-        bytes_per_second: u64,
+        average_bytes_per_second: u64,
     },
     BlockFetched(Block),
     BlockWritten(Block),

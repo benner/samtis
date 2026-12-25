@@ -62,7 +62,10 @@ impl Saver {
         let save = self.running.as_mut().expect("a sync is running");
         assert!(save.synced.is_none(), "the data is already synced");
         save.synced = Some(now);
-        step.actions.push(Action::AddToMap(save.blocks.clone()));
+        step.actions.push(Action::AddToMap {
+            image: self.image,
+            blocks: save.blocks.clone(),
+        });
     }
 
     pub(crate) fn added_to_map(&mut self, now: Duration, step: &mut Step) {

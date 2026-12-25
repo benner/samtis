@@ -324,7 +324,9 @@ fn measured_speed_is_close_to_the_real_one() {
         .iter()
         .rev()
         .find_map(|event| match event.kind {
-            EventKind::SpeedMeasured { bytes_per_second } => Some(bytes_per_second),
+            EventKind::SpeedMeasured {
+                average_bytes_per_second,
+            } => Some(average_bytes_per_second),
             _ => None,
         });
     assert!(last_speed.unwrap().abs_diff(BYTES_PER_SECOND) < BYTES_PER_SECOND / 20);

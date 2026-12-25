@@ -24,7 +24,7 @@ pub(crate) struct Telemetry {
     expected: Option<EventKind>,
     requested: BTreeMap<Block, Duration>,
     in_background: BTreeSet<Block>,
-    in_flight: u64,
+    blocks_in_flight: u64,
     round_trip: Duration,
     shortest_round_trip: Option<Duration>,
     background_started: bool,
@@ -65,7 +65,7 @@ impl Telemetry {
                 Some(EventKind::BlockFetched(block))
             }
             Input::BlockWritten(block) => {
-                self.in_flight -= u64::from(self.in_background.remove(&block));
+                self.blocks_in_flight -= u64::from(self.in_background.remove(&block));
                 Some(EventKind::BlockWritten(block))
             }
             Input::DataSynced(image) => {
@@ -82,7 +82,7 @@ impl Telemetry {
                         map: now - save.synced,
                     })
             }
-            Input::BackgroundStarted => {
+            Input::StartBackground => {
                 self.background_started = true;
                 None
             }
@@ -111,9 +111,9 @@ impl Telemetry {
                 };
                 self.saves.insert(*image, save);
             }
-            Action::AddToMap(added) => {
-                if let Some(save) = self.saves.get_mut(&added[0].image) {
-                    save.added_blocks = Some(added.len() as u64);
+            Action::AddToMap { image, blocks } => {
+                if let Some(save) = self.saves.get_mut(image) {
+                    save.added_blocks = Some(blocks.len() as u64);
                 }
             }
             Action::Write(_) | Action::Answer(_) | Action::WakeAt(_) => {}
@@ -127,10 +127,12 @@ impl Telemetry {
             | EventKind::BlockWritten(_)
             | EventKind::SaveFinished { .. } => self.expected.take() == Some(event.kind),
             EventKind::BackgroundRequested {
-                count, in_flight, ..
+                count,
+                blocks_in_flight,
+                ..
             } => {
-                self.in_flight += count;
-                in_flight == self.in_flight
+                self.blocks_in_flight += count;
+                blocks_in_flight == self.blocks_in_flight
             }
             EventKind::BackgroundHeld => {
                 let is_new = self.held_since.replace(now).is_none();
@@ -144,7 +146,9 @@ impl Telemetry {
                 let previous = self.shortest_round_trip.replace(shortest);
                 shortest == self.round_trip && previous.is_none_or(|previous| shortest < previous)
             }
-            EventKind::SpeedMeasured { bytes_per_second } => bytes_per_second <= self.fastest,
+            EventKind::SpeedMeasured {
+                average_bytes_per_second,
+            } => average_bytes_per_second <= self.fastest,
             EventKind::SaveStarted { image, blocks } => {
                 self.saves.get_mut(&image).is_some_and(|save| {
                     save.started == now && save.reported_blocks.replace(blocks).is_none()

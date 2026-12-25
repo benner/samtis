@@ -9,9 +9,9 @@ const MICROSECONDS_PER_SECOND: u64 = 1_000_000;
 
 #[derive(Default)]
 pub(crate) struct Background {
-    in_flight: u64,
+    blocks_in_flight: u64,
     held_since: Option<Duration>,
-    bytes_per_second: Option<u64>,
+    average_bytes_per_second: Option<u64>,
     shortest_round_trip: Option<Duration>,
     measured_until: Duration,
     measured_time: Duration,
@@ -41,7 +41,7 @@ impl Background {
     ) -> Option<Range<u64>> {
         let window = self.window_blocks();
         let largest = (window / 4).min(LARGEST_PIECE_BLOCKS);
-        if self.in_flight + largest > window {
+        if self.blocks_in_flight + largest > window {
             return None;
         }
         let first = (*next..block_count).find(|&block| is_missing(block));
@@ -53,10 +53,10 @@ impl Background {
         if piece.is_empty() {
             return None;
         }
-        if self.in_flight == 0 {
+        if self.blocks_in_flight == 0 {
             self.measured_until = now;
         }
-        self.in_flight += piece.end - piece.start;
+        self.blocks_in_flight += piece.end - piece.start;
         Some(piece)
     }
 
@@ -76,12 +76,12 @@ impl Background {
         }
     }
 
-    pub(crate) fn in_flight(&self) -> u64 {
-        self.in_flight
+    pub(crate) fn blocks_in_flight(&self) -> u64 {
+        self.blocks_in_flight
     }
 
     pub(crate) fn measure(&mut self, now: Duration, bytes: u64, step: &mut Step) {
-        if self.in_flight == 0 {
+        if self.blocks_in_flight == 0 {
             return;
         }
         self.measured_time += now - self.measured_until;
@@ -92,24 +92,29 @@ impl Background {
         }
         let microseconds = self.measured_time.as_micros() as u64;
         let measured = self.measured_bytes * MICROSECONDS_PER_SECOND / microseconds;
-        let bytes_per_second = self
-            .bytes_per_second
+        let average_bytes_per_second = self
+            .average_bytes_per_second
             .map_or(measured, |previous| previous.midpoint(measured));
-        self.bytes_per_second = Some(bytes_per_second);
+        self.average_bytes_per_second = Some(average_bytes_per_second);
         self.measured_time = Duration::ZERO;
         self.measured_bytes = 0;
-        step.report(now, EventKind::SpeedMeasured { bytes_per_second });
+        step.report(
+            now,
+            EventKind::SpeedMeasured {
+                average_bytes_per_second,
+            },
+        );
     }
 
     pub(crate) fn block_written(&mut self) {
-        self.in_flight -= 1;
+        self.blocks_in_flight -= 1;
     }
 
     fn window_blocks(&self) -> u64 {
         let window = BACKGROUND_WINDOW + self.shortest_round_trip.unwrap_or_default();
         let microseconds = window.as_micros() as u64;
-        let bytes =
-            self.bytes_per_second.unwrap_or_default() * microseconds / MICROSECONDS_PER_SECOND;
+        let bytes = self.average_bytes_per_second.unwrap_or_default() * microseconds
+            / MICROSECONDS_PER_SECOND;
         bytes.div_ceil(BLOCK_SIZE).max(SMALLEST_WINDOW_BLOCKS)
     }
 }

@@ -50,7 +50,10 @@ fn map_is_written_only_after_the_data_is_synced() {
     assert_eq!(woke.actions, [Action::SyncData(IMAGE)]);
     assert_eq!(
         synced.actions,
-        [Action::AddToMap(vec![numbered(100), numbered(101)])]
+        [Action::AddToMap {
+            image: IMAGE,
+            blocks: vec![numbered(100), numbered(101)]
+        }]
     );
     assert_eq!(finished.actions, []);
     assert_eq!(
@@ -120,10 +123,22 @@ fn blocks_written_during_a_save_go_into_the_next_one() {
     let after_first = core.handle(at(5_000), Input::AddedToMap(IMAGE));
     let second_map = core.handle(at(5_010), Input::DataSynced(IMAGE));
 
-    assert_eq!(first_map.actions, [Action::AddToMap(vec![numbered(0)])]);
+    assert_eq!(
+        first_map.actions,
+        [Action::AddToMap {
+            image: IMAGE,
+            blocks: vec![numbered(0)]
+        }]
+    );
     assert_eq!(while_running, Step::default());
     assert!(starts_save(&after_first));
-    assert_eq!(second_map.actions, [Action::AddToMap(vec![numbered(1)])]);
+    assert_eq!(
+        second_map.actions,
+        [Action::AddToMap {
+            image: IMAGE,
+            blocks: vec![numbered(1)]
+        }]
+    );
 }
 
 #[test]
@@ -145,7 +160,13 @@ fn young_group_waits_for_its_own_wake_up_after_a_save() {
     );
     assert_eq!(after_save.actions, []);
     assert!(starts_save(&woke));
-    assert_eq!(synced.actions, [Action::AddToMap(vec![numbered(1)])]);
+    assert_eq!(
+        synced.actions,
+        [Action::AddToMap {
+            image: IMAGE,
+            blocks: vec![numbered(1)]
+        }]
+    );
 }
 
 #[test]
