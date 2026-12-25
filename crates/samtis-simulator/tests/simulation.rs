@@ -1,5 +1,6 @@
 use std::collections::BTreeSet;
 use std::sync::LazyLock;
+use std::thread;
 use std::time::Duration;
 
 use samtis_core::{
@@ -19,8 +20,19 @@ fn numbered(number: u64) -> Block {
 
 const SEEDS: u64 = 1_000;
 
-static RUNS: LazyLock<Vec<Report>> =
-    LazyLock::new(|| (0..SEEDS).map(|seed| run(seed).unwrap()).collect());
+const THREADS: u64 = 4;
+
+static RUNS: LazyLock<Vec<Report>> = LazyLock::new(|| {
+    let part = SEEDS / THREADS;
+    let run_part = |first: u64| (first..first + part).map(|seed| run(seed).unwrap());
+    thread::scope(|scope| {
+        let parts: Vec<_> = (0..THREADS)
+            .map(|index| scope.spawn(move || run_part(index * part).collect::<Vec<_>>()))
+            .collect();
+        let finished = parts.into_iter().map(|part| part.join().unwrap());
+        finished.flatten().collect()
+    })
+});
 
 struct Damaged<Damage> {
     core: Core,
@@ -129,6 +141,40 @@ fn seeds_reach_both_crashes_at_every_stage_of_saving() {
             "{crash:?} {reached:?}"
         );
     }
+}
+
+#[test]
+fn seeds_reach_large_images_with_crashes_and_blocks_out_of_order() {
+    let (mut largest_pieces, mut measured_runs, mut out_of_order_runs) = (0, 0, 0);
+    let mut restarts_with_many_blocks = 0;
+    for run in RUNS.iter() {
+        let kinds = || run.events.iter().map(|event| event.kind);
+        largest_pieces += kinds()
+            .filter(|kind| matches!(kind, EventKind::BackgroundRequested { count: 16, .. }))
+            .count();
+        let is_speed = |kind| matches!(kind, EventKind::SpeedMeasured { .. });
+        measured_runs += u64::from(kinds().any(is_speed));
+        let requested: Vec<Block> = kinds()
+            .filter_map(|kind| match kind {
+                EventKind::BackgroundRequested { first, .. } => Some(first),
+                _ => None,
+            })
+            .collect();
+        let fetched: Vec<Block> = kinds()
+            .filter_map(|kind| match kind {
+                EventKind::BlockFetched(block) if requested.contains(&block) => Some(block),
+                _ => None,
+            })
+            .collect();
+        out_of_order_runs += u64::from(run.restarts.is_empty() && !fetched.is_sorted());
+        let many = |restart: &&Restart| restart.saved_blocks > 64;
+        restarts_with_many_blocks += run.restarts.iter().filter(many).count();
+    }
+
+    let reached = [largest_pieces, restarts_with_many_blocks];
+    assert!(reached.iter().all(|&count| count > 10), "{reached:?}");
+    assert!(measured_runs > SEEDS / 10, "{measured_runs}");
+    assert!(out_of_order_runs > SEEDS / 50, "{out_of_order_runs}");
 }
 
 #[test]
@@ -366,7 +412,9 @@ fn run_follows_the_given_conditions() {
     let conditions = Conditions {
         image_sizes: vec![10 * BLOCK_SIZE],
         delay: Duration::from_millis(40),
+        longest_extra_delay: Duration::ZERO,
         bytes_per_second: BLOCK_SIZE * 100,
+        slower_line: None,
         disk_bytes_per_second: BLOCK_SIZE,
         in_background: false,
         reads: vec![PlannedRead {
@@ -598,7 +646,9 @@ fn one_image(reads: &[(u64, u64, u64)], crash: Option<(u64, Crash)>) -> Conditio
     Conditions {
         image_sizes: vec![10 * BLOCK_SIZE],
         delay: Duration::from_millis(40),
+        longest_extra_delay: Duration::ZERO,
         bytes_per_second: BLOCK_SIZE,
+        slower_line: None,
         disk_bytes_per_second: 100_000_000,
         in_background: false,
         reads: reads.collect(),

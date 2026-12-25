@@ -24,7 +24,9 @@ fn conditions_with(image_count: u64, reads: Vec<PlannedRead>) -> Conditions {
     Conditions {
         image_sizes: vec![BLOCK_COUNT / image_count * BLOCK_SIZE; image_count as usize],
         delay: DELAY,
+        longest_extra_delay: Duration::ZERO,
         bytes_per_second: BYTES_PER_SECOND,
+        slower_line: None,
         disk_bytes_per_second: FAST_DISK,
         in_background: true,
         reads,
@@ -99,6 +101,58 @@ fn urgent_read_waits_no_longer_with_a_disk_slower_than_the_line() {
 #[test]
 fn urgent_read_waits_one_long_round_trip_and_a_second() {
     assert_waits_are_short(1, FAST_DISK, Duration::from_millis(400));
+}
+
+#[test]
+fn read_of_four_blocks_waits_no_longer_than_promised() {
+    let mut waits = Vec::new();
+    for run in 0..10 {
+        let mut reads = scattered_reads(run);
+        for read in &mut reads {
+            read.at *= 2;
+            read.length = 4 * BLOCK_SIZE;
+        }
+        reads.truncate(60);
+        waits.extend(waits_for_the_line(
+            &run_in(&conditions(reads), run, &mut Core::new(&[])).unwrap(),
+        ));
+    }
+
+    let longest = waits.iter().max().unwrap();
+    assert!(waits.len() >= 300, "{}", waits.len());
+    assert!(*longest <= DELAY + Duration::from_secs(1), "{longest:?}");
+}
+
+#[test]
+fn waits_are_short_again_after_the_line_got_ten_times_slower() {
+    let slower_since = Duration::from_secs(3);
+    let reads = |after: Duration| {
+        (0..10)
+            .map(|read| PlannedRead {
+                at: slower_since + after + Duration::from_millis(500 * read),
+                image: IMAGE,
+                offset: (BLOCK_COUNT - 1 - read) * BLOCK_SIZE,
+                length: BLOCK_SIZE,
+            })
+            .collect()
+    };
+    let longest_wait = |after| {
+        let conditions = Conditions {
+            bytes_per_second: 10_000_000,
+            slower_line: Some((slower_since, 1_000_000)),
+            ..conditions(reads(after))
+        };
+        let report = run_in(&conditions, 1, &mut Core::new(&[])).unwrap();
+        waits_for_the_line(&report).into_iter().max().unwrap()
+    };
+
+    let at_once = longest_wait(Duration::ZERO);
+    let later = longest_wait(Duration::from_secs(8));
+
+    let promised = DELAY + Duration::from_secs(1);
+    assert!(at_once > promised, "{at_once:?}");
+    assert!(at_once < Duration::from_secs(6), "{at_once:?}");
+    assert!(later <= promised, "{later:?}");
 }
 
 #[test]

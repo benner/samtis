@@ -327,3 +327,16 @@ fn part_of_a_block_still_makes_the_window_one_block_larger() {
         Some(f64::ceil(blocks_in_the_window) as usize)
     );
 }
+
+#[test]
+fn urgent_blocks_count_for_the_speed() {
+    let mut core = Core::new(&[IMAGE_SIZE]);
+    core.handle(at(0), Input::BackgroundStarted);
+    core.handle(at(0), read(900));
+    core.handle(at(250), Input::BlockFetched(numbered(900)));
+
+    let step = core.handle(at(500), Input::BlockFetched(numbered(0)));
+
+    let bytes_per_second = 4 * BLOCK_SIZE;
+    assert!(kinds(step).contains(&EventKind::SpeedMeasured { bytes_per_second }));
+}
