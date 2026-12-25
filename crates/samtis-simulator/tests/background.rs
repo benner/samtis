@@ -1,0 +1,158 @@
+use std::time::Duration;
+
+use samtis_core::{Action, BLOCK_SIZE, Block, Core, EventKind, Input, Step};
+use samtis_simulator::{Conditions, PlannedRead, Problem, Program, Report, run_in};
+
+const DELAY: Duration = Duration::from_millis(40);
+const BYTES_PER_SECOND: u64 = 3_000_000;
+const BLOCK_COUNT: u64 = 1_024;
+
+fn conditions(reads: Vec<PlannedRead>) -> Conditions {
+    Conditions {
+        image_size: BLOCK_COUNT * BLOCK_SIZE,
+        delay: DELAY,
+        bytes_per_second: BYTES_PER_SECOND,
+        in_background: true,
+        reads,
+        crashes: Vec::new(),
+    }
+}
+
+fn scattered_reads(run: u64) -> Vec<PlannedRead> {
+    (1..=100)
+        .map(|read| PlannedRead {
+            at: Duration::from_millis(read * 150 + run * 13),
+            offset: (run * 97 + read * 611) % BLOCK_COUNT * BLOCK_SIZE,
+            length: BLOCK_SIZE,
+        })
+        .collect()
+}
+
+fn waits_for_the_line(report: &Report) -> Vec<Duration> {
+    let events = report.events.iter();
+    events
+        .filter_map(|event| match event.kind {
+            EventKind::ReadAnswered { waited, .. } if !waited.line.is_zero() => {
+                Some(waited.total())
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn urgent_read_waits_at_most_one_round_trip_and_a_second() {
+    let mut waits: Vec<Duration> = (0..10)
+        .flat_map(|run| {
+            let conditions = conditions(scattered_reads(run));
+            waits_for_the_line(&run_in(&conditions, run, &mut Core::new(0)).unwrap())
+        })
+        .collect();
+    waits.sort_unstable();
+
+    let count = waits.len();
+    let (median, slowest_percent) = (waits[count / 2], waits[count * 99 / 100]);
+    let longest = waits[count - 1];
+    let measured = format!("{count} reads, {median:?}, {slowest_percent:?}, {longest:?}");
+    assert!(count >= 500, "{measured}");
+    assert!(longest <= DELAY + Duration::from_secs(1), "{measured}");
+}
+
+#[test]
+fn background_uses_nearly_the_whole_line() {
+    let report = run_in(&conditions(Vec::new()), 1, &mut Core::new(0)).unwrap();
+
+    let last_block = report
+        .events
+        .iter()
+        .rfind(|event| matches!(event.kind, EventKind::BlockFetched(_)))
+        .unwrap();
+    let full_speed = Duration::from_micros(BLOCK_COUNT * BLOCK_SIZE * 1_000_000 / BYTES_PER_SECOND);
+    assert!(last_block.at < full_speed.mul_f64(1.05), "{last_block:?}");
+}
+
+struct Damaged<Damage> {
+    core: Core,
+    damage: Damage,
+}
+
+impl<Damage: FnMut(&mut Step)> Program for Damaged<Damage> {
+    fn start(&mut self, image_size: u64, saved: Vec<Block>) {
+        self.core.start(image_size, saved);
+    }
+
+    fn handle(&mut self, now: Duration, input: Input) -> Step {
+        let mut step = self.core.handle(now, input);
+        (self.damage)(&mut step);
+        step
+    }
+}
+
+fn problem_with(damage: impl FnMut(&mut Step)) -> Problem {
+    problem_in(&conditions(scattered_reads(0)), damage)
+}
+
+fn problem_in(conditions: &Conditions, damage: impl FnMut(&mut Step)) -> Problem {
+    let core = Core::new(0);
+    run_in(conditions, 1, &mut Damaged { core, damage })
+        .unwrap_err()
+        .problem
+}
+
+#[test]
+fn background_request_while_a_read_waits_is_found() {
+    let problem = problem_with(|step| {
+        if matches!(step.actions.first(), Some(Action::Fetch(_))) {
+            let (first, count) = (Block(BLOCK_COUNT - 1), 1);
+            step.actions
+                .push(Action::FetchInBackground { first, count });
+        }
+    });
+
+    assert_eq!(problem, Problem::BackgroundDuringRead(Block(1_023)));
+}
+
+#[test]
+fn background_request_out_of_order_is_found() {
+    let problem = problem_with(|step| step.actions.reverse());
+
+    assert_eq!(problem, Problem::BackgroundOutOfOrder(Block(2)));
+}
+
+#[test]
+fn second_background_request_of_a_block_is_found() {
+    let problem = problem_with(|step| {
+        if let Some(action) = step.actions.first().cloned() {
+            step.actions.push(action);
+        }
+    });
+
+    assert_eq!(problem, Problem::FetchedTwice(Block(0)));
+}
+
+#[test]
+fn too_much_on_the_way_is_found() {
+    let problem = problem_with(|step| {
+        let (first, count) = (Block(0), BLOCK_COUNT);
+        step.actions = vec![Action::FetchInBackground { first, count }];
+    });
+
+    let half_a_second_and_a_block = BYTES_PER_SECOND / 2 / BLOCK_SIZE + 1;
+    assert_eq!(
+        problem,
+        Problem::TooMuchInBackground(Block(half_a_second_and_a_block))
+    );
+}
+
+#[test]
+fn background_that_stops_early_is_found() {
+    let mut pieces = 0;
+    let problem = problem_in(&conditions(Vec::new()), |step| {
+        step.actions.retain(|action| {
+            pieces += u64::from(matches!(action, Action::FetchInBackground { .. }));
+            pieces <= 1 || !matches!(action, Action::FetchInBackground { .. })
+        });
+    });
+
+    assert_eq!(problem, Problem::NeverFetched(Block(2)));
+}

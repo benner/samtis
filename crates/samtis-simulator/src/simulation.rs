@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
-use samtis_core::{Action, Block, Core, Event, Input, ReadId, Step};
+use samtis_core::{Action, BLOCK_SIZE, Block, Core, Event, Input, ReadId, Step};
 
 use crate::checker::{Checker, Problem};
 use crate::conditions::Conditions;
@@ -79,7 +79,7 @@ impl World {
             random,
             schedule: BTreeMap::new(),
             scheduled: 0,
-            checker: Checker::default(),
+            checker: Checker::new(conditions.bytes_per_second),
             in_background: conditions.in_background,
             report: Report::default(),
         };
@@ -236,7 +236,14 @@ impl World {
                     self.follow(program.handle(self.now, input))?;
                 }
                 Some(Happening::Crash(crash)) => self.crash(crash, program)?,
-                None => return self.checker.finished(self.disk.map()),
+                None => {
+                    let background_blocks = if self.in_background {
+                        self.image_size().div_ceil(BLOCK_SIZE)
+                    } else {
+                        0
+                    };
+                    return self.checker.finished(self.disk.map(), background_blocks);
+                }
             }
         }
         Err(Problem::NeverEnds)

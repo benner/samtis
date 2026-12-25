@@ -116,10 +116,15 @@ fn same_seed_gives_the_same_run() {
 
 #[test]
 fn failure_can_be_repeated_from_its_seed() {
-    let silent = |_, step: &mut Step| *step = Step::default();
+    let without_answers = |_, step: &mut Step| {
+        step.actions
+            .retain(|action| !matches!(action, Action::Answer(_)));
+        step.events
+            .retain(|event| !matches!(event.kind, EventKind::ReadAnswered { .. }));
+    };
 
-    let failure = failure_with(silent);
-    let (core, damage) = (Core::new(0), silent);
+    let failure = failure_with(without_answers);
+    let (core, damage) = (Core::new(0), without_answers);
     let repeated = run_with(failure.seed, &mut Damaged { core, damage });
 
     assert!(matches!(failure.problem, Problem::NeverAnswered(_)));
