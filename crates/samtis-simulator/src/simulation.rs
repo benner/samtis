@@ -88,7 +88,7 @@ impl World {
             random,
             schedule: BTreeMap::new(),
             scheduled: 0,
-            checker: Checker::new(conditions.bytes_per_second, sizes),
+            checker: Checker::new(conditions),
             in_background: conditions.in_background,
             report: Report::default(),
         };

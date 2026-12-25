@@ -6,6 +6,7 @@ use samtis_core::{
     BACKGROUND_WINDOW, BLOCK_SIZE, Block, Event, EventKind, ImageId, ReadId, Waited,
 };
 
+use crate::conditions::Conditions;
 use crate::image::Image;
 
 const SMALLEST_BACKGROUND_LIMIT: u64 = 256 * 1024;
@@ -69,15 +70,20 @@ pub(crate) struct Checker {
 }
 
 impl Checker {
-    pub(crate) fn new(bytes_per_second: u64, image_sizes: &[u64]) -> Self {
-        let window = bytes_per_second * BACKGROUND_WINDOW.as_millis() as u64 / 1_000;
-        let all_blocks = image_sizes.iter().enumerate().flat_map(|(position, size)| {
-            let image = ImageId(position);
-            (0..size.div_ceil(BLOCK_SIZE)).map(move |number| Block { image, number })
-        });
+    pub(crate) fn new(conditions: &Conditions) -> Self {
+        let window = (BACKGROUND_WINDOW + conditions.delay).as_micros() as u64;
+        let window_bytes = conditions.bytes_per_second * window / 1_000_000;
+        let all_blocks = conditions
+            .image_sizes
+            .iter()
+            .enumerate()
+            .flat_map(|(position, size)| {
+                let image = ImageId(position);
+                (0..size.div_ceil(BLOCK_SIZE)).map(move |number| Block { image, number })
+            });
         Self {
             all_blocks: all_blocks.collect(),
-            background_limit: SMALLEST_BACKGROUND_LIMIT.max(window + BLOCK_SIZE),
+            background_limit: SMALLEST_BACKGROUND_LIMIT.max(window_bytes + 3 * BLOCK_SIZE),
             ..Self::default()
         }
     }

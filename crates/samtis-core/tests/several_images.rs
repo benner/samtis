@@ -67,8 +67,16 @@ fn background_takes_the_images_in_the_given_order() {
     let started = core.handle(at(0), Input::BackgroundStarted);
     let next = write(&mut core, at(10), DISK_C, 0);
 
-    assert_eq!(pieces(&started), [(DISK_C, 0, 2), (DISK_C, 2, 1)]);
-    assert_eq!(pieces(&next), [(ImageId(2), 0, 2)]);
+    assert_eq!(
+        pieces(&started),
+        [
+            (DISK_C, 0, 1),
+            (DISK_C, 1, 1),
+            (DISK_C, 2, 1),
+            (ImageId(2), 0, 1)
+        ]
+    );
+    assert_eq!(pieces(&next), [(ImageId(2), 1, 1)]);
 }
 
 #[test]
@@ -81,7 +89,7 @@ fn all_images_share_one_limit() {
         .into_iter()
         .map(|(image, ..)| image.0)
         .collect();
-    assert_eq!(requested, [0, 1, 2]);
+    assert_eq!(requested, [0, 1, 2, 3]);
 }
 
 #[test]
@@ -104,7 +112,10 @@ fn read_of_one_image_holds_the_background_of_another() {
     );
 
     assert!(kinds(&arrived).contains(&EventKind::BackgroundHeld));
-    assert_eq!(pieces(&fetched), [(DISK_C, 4, 2), (DISK_C, 6, 2)]);
+    assert_eq!(
+        pieces(&fetched),
+        [4, 5, 6, 7].map(|number| (DISK_C, number, 1))
+    );
 }
 
 #[test]
@@ -165,7 +176,15 @@ fn saved_blocks_belong_to_their_own_image() {
 
     let started = core.handle(at(0), Input::BackgroundStarted);
 
-    assert_eq!(pieces(&started), [(DISK_C, 0, 1), (DISK_D, 2, 2)]);
+    assert_eq!(
+        pieces(&started),
+        [
+            (DISK_C, 0, 1),
+            (DISK_D, 2, 1),
+            (DISK_D, 3, 1),
+            (DISK_D, 4, 1)
+        ]
+    );
 }
 
 #[test]

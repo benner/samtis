@@ -100,23 +100,14 @@ fn background_starts_small_and_in_order() {
     let started = core.handle(at(0), Input::BackgroundStarted);
     let started_again = core.handle(at(1), Input::BackgroundStarted);
 
-    assert_eq!(pieces(&started), [(0, 2), (2, 2)]);
+    assert_eq!(pieces(&started), [(0, 1), (1, 1), (2, 1), (3, 1)]);
     assert_eq!(started_again, Step::default());
-    assert_eq!(
-        kinds(started),
-        [
-            EventKind::BackgroundRequested {
-                first: numbered(0),
-                count: 2,
-                in_flight: 2
-            },
-            EventKind::BackgroundRequested {
-                first: numbered(2),
-                count: 2,
-                in_flight: 4
-            },
-        ]
-    );
+    let requested = [1, 2, 3, 4].map(|in_flight| EventKind::BackgroundRequested {
+        first: numbered(in_flight - 1),
+        count: 1,
+        in_flight,
+    });
+    assert_eq!(kinds(started), requested);
 }
 
 #[test]
@@ -124,11 +115,11 @@ fn next_piece_is_requested_when_there_is_room_for_it() {
     let mut core = Core::new(&[IMAGE_SIZE]);
     core.handle(at(0), Input::BackgroundStarted);
 
-    let first = arrive(&mut core, at(10), 0);
-    let second = arrive(&mut core, at(20), 1);
+    let fetched = core.handle(at(10), Input::BlockFetched(numbered(0)));
+    let written = core.handle(at(11), Input::BlockWritten(numbered(0)));
 
-    assert_eq!(pieces(&first), []);
-    assert_eq!(pieces(&second), [(4, 2)]);
+    assert_eq!(pieces(&fetched), []);
+    assert_eq!(pieces(&written), [(4, 1)]);
 }
 
 #[test]
@@ -141,12 +132,12 @@ fn blocks_that_are_here_or_on_the_way_are_skipped() {
     arrive(&mut core, at(7), 2);
     let later = arrive(&mut core, at(8), 5);
 
-    assert_eq!(pieces(&started), [(2, 1), (5, 1), (7, 2)]);
-    assert_eq!(pieces(&later), [(9, 2)]);
+    assert_eq!(pieces(&started), [(2, 1), (5, 1), (7, 1), (8, 1)]);
+    assert_eq!(pieces(&later), [(10, 1)]);
 }
 
 #[test]
-fn half_a_second_of_the_line_is_on_the_way() {
+fn half_a_second_and_one_round_trip_of_the_line_are_on_the_way() {
     let mut line = SteadyLine::new(Core::new(&[IMAGE_SIZE]));
     let three_megabytes_per_second = 20;
 
@@ -161,11 +152,7 @@ fn half_a_second_of_the_line_is_on_the_way() {
         })
         .collect();
     assert_eq!(speeds, [BLOCK_SIZE * 50; 8]);
-    assert!(
-        (14..=25).contains(&line.waiting.len()),
-        "{}",
-        line.waiting.len()
-    );
+    assert_eq!(line.waiting.len(), 26);
 }
 
 #[test]
@@ -187,7 +174,7 @@ fn window_follows_a_line_that_gets_slower() {
     line.deliver(200, 100);
 
     assert!(fast > 25, "{fast}");
-    assert!(line.waiting.len() <= 5, "{}", line.waiting.len());
+    assert!(line.waiting.len() <= 6, "{}", line.waiting.len());
 }
 
 #[test]
@@ -203,7 +190,7 @@ fn background_waits_while_a_read_waits_for_the_line() {
     assert_eq!(arrived.actions, [Action::Fetch(numbered(900))]);
     assert_eq!(kinds(arrived).last(), Some(&EventKind::BackgroundHeld));
     assert_eq!(held, []);
-    assert_eq!(pieces(&fetched), [(4, 2), (6, 2)]);
+    assert_eq!(pieces(&fetched), [(4, 1), (5, 1), (6, 1), (7, 1)]);
     assert!(kinds(fetched).contains(&EventKind::BackgroundReleased { held: at(100) }));
 }
 
@@ -301,9 +288,42 @@ fn blocks_that_wait_for_the_disk_leave_no_room_for_new_ones() {
         })
         .collect();
     let first_written = core.handle(at(900), Input::BlockWritten(numbered(0)));
-    let second_written = core.handle(at(901), Input::BlockWritten(numbered(1)));
 
     assert_eq!(fetched, []);
-    assert_eq!(pieces(&first_written), []);
-    assert_eq!(pieces(&second_written), [(4, 2)]);
+    assert_eq!(pieces(&first_written), [(4, 1)]);
+}
+
+#[test]
+fn only_a_shorter_round_trip_is_reported() {
+    let mut core = Core::new(&[IMAGE_SIZE]);
+    core.handle(at(0), Input::BackgroundStarted);
+
+    let round_trips = [(300, 0), (310, 1), (500, 4), (600, 5)].map(|(milliseconds, block)| {
+        let step = arrive(&mut core, at(milliseconds), block);
+        kinds(step).into_iter().find_map(|kind| match kind {
+            EventKind::RoundTripMeasured { shortest } => Some(shortest),
+            _ => None,
+        })
+    });
+
+    assert_eq!(round_trips, [Some(at(300)), None, Some(at(200)), None]);
+}
+
+#[test]
+fn part_of_a_block_still_makes_the_window_one_block_larger() {
+    let mut line = SteadyLine::new(Core::new(&[IMAGE_SIZE]));
+    let blocks_in_the_window = 570.0 / 70.0;
+    line.deliver(200, 70);
+
+    let most_on_the_way = (0..4)
+        .map(|_| {
+            line.deliver(1, 70);
+            line.waiting.len()
+        })
+        .max();
+
+    assert_eq!(
+        most_on_the_way,
+        Some(f64::ceil(blocks_in_the_window) as usize)
+    );
 }
