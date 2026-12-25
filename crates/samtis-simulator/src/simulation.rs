@@ -1,13 +1,15 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
-use samtis_core::{Action, BLOCK_SIZE, Block, Core, Event, Input, ReadId, Step};
+use samtis_core::{Action, BLOCK_SIZE, Core, Event, Input, ReadId, Step};
 
 use crate::checker::{Checker, Problem};
+use crate::disk::{Disk, bytes_of};
 use crate::program::Program;
 use crate::random::Random;
 
 const PAGE_SIZE: u64 = 4096;
+const STEP_LIMIT: u64 = 10_000;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Failure {
@@ -34,7 +36,7 @@ struct World {
     now: Duration,
     random: Random,
     original: Vec<u8>,
-    disk: Vec<u8>,
+    disk: Disk,
     line: Line,
     schedule: BTreeMap<(Duration, u64), Input>,
     scheduled: u64,
@@ -49,7 +51,7 @@ impl World {
         let mut world = Self {
             now: Duration::ZERO,
             original: random.bytes_without_zero(image_size),
-            disk: vec![0; image_size as usize],
+            disk: Disk::new(image_size),
             line: Line {
                 delay: random.microseconds(1_000..=60_000),
                 bytes_per_second: random.number(1_000_000..=10_000_000),
@@ -72,7 +74,8 @@ impl World {
     fn schedule_reads(&mut self) {
         let mut arrival = Duration::ZERO;
         for read in 0..self.random.number(1..=60) {
-            arrival += self.random.microseconds(0..=20_000);
+            let longest_pause = [1_500_000, 20_000][self.random.number(0..=4).min(1) as usize];
+            arrival += self.random.microseconds(0..=longest_pause);
             let unit = [1, PAGE_SIZE][self.random.number(0..=1) as usize];
             let input = Input::ReadArrived {
                 read: ReadId(read),
@@ -101,18 +104,12 @@ impl World {
                 self.checker.read_arrived(now, read, offset..end);
             }
             Input::BlockFetched(block) => self.checker.block_fetched(now, block),
-            Input::BlockWritten(block) => {
-                let start = (block.0 * BLOCK_SIZE) as usize;
-                let end = start + self.block_length(block) as usize;
-                self.disk[start..end].copy_from_slice(&self.original[start..end]);
-            }
-            Input::DataSynced | Input::AddedToMap | Input::Woke => {}
+            Input::BlockWritten(block) => self.disk.finish_write(block, &self.original),
+            Input::DataSynced => self.disk.finish_sync(),
+            Input::AddedToMap => self.disk.finish_adding_to_map(),
+            Input::Woke => {}
         }
         Some(input)
-    }
-
-    fn block_length(&self, block: Block) -> u64 {
-        BLOCK_SIZE.min(self.image_size() - block.0 * BLOCK_SIZE)
     }
 
     fn follow(&mut self, step: Step) -> Result<(), Problem> {
@@ -120,7 +117,9 @@ impl World {
             match action {
                 Action::Fetch(block) => {
                     self.checker.fetch_requested(block)?;
-                    let delivered = self.line.deliver(self.now, self.block_length(block));
+                    let delivered = self
+                        .line
+                        .deliver(self.now, bytes_of(block, self.original.len()).len() as u64);
                     self.schedule(delivered, Input::BlockFetched(block));
                 }
                 Action::Write(block) => {
@@ -128,17 +127,23 @@ impl World {
                     self.schedule(written, Input::BlockWritten(block));
                 }
                 Action::SyncData => {
-                    let synced = self.now + self.random.microseconds(0..=50_000);
+                    self.disk.start_sync();
+                    let synced = self.now + self.random.microseconds(0..=1_000_000);
                     self.schedule(synced, Input::DataSynced);
                 }
-                Action::AddToMap(_) => {
+                Action::AddToMap(blocks) => {
+                    self.disk.start_adding_to_map(blocks)?;
                     let written = self.now + self.random.microseconds(0..=5_000);
                     self.schedule(written, Input::AddedToMap);
                 }
-                Action::WakeAt(time) => self.schedule(time, Input::Woke),
+                Action::WakeAt(time) => self.schedule(time.max(self.now), Input::Woke),
                 Action::Answer(read) => {
-                    self.checker
-                        .read_answered(self.now, read, &self.disk, &self.original)?;
+                    self.checker.read_answered(
+                        self.now,
+                        read,
+                        self.disk.bytes(),
+                        &self.original,
+                    )?;
                 }
             }
         }
@@ -162,10 +167,13 @@ impl World {
 
     fn play(&mut self, program: &mut dyn Program) -> Result<(), Problem> {
         program.start(self.image_size(), Vec::new());
-        while let Some(input) = self.next_input() {
+        for _ in 0..STEP_LIMIT {
+            let Some(input) = self.next_input() else {
+                return self.checker.finished(self.disk.map());
+            };
             self.follow(program.handle(self.now, input))?;
         }
-        self.checker.finished()
+        Err(Problem::NeverEnds)
     }
 }
 

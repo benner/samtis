@@ -1,4 +1,5 @@
 mod checker;
+mod disk;
 mod program;
 mod random;
 mod simulation;

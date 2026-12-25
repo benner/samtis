@@ -1,9 +1,13 @@
+use std::sync::LazyLock;
 use std::time::Duration;
 
-use samtis_core::{Action, Block, Core, EventKind, Input, ReadId, Step};
+use samtis_core::{Action, Block, Core, Event, EventKind, Input, ReadId, Step};
 use samtis_simulator::{Failure, Problem, Program, run, run_with};
 
 const SEEDS: u64 = 1_000;
+
+static RUNS: LazyLock<Vec<Vec<Event>>> =
+    LazyLock::new(|| (0..SEEDS).map(|seed| run(seed).unwrap()).collect());
 
 struct Damaged<Damage> {
     core: Core,
@@ -33,15 +37,13 @@ fn problem_with(damage: impl FnMut(Input, &mut Step)) -> Problem {
 
 #[test]
 fn every_seed_passes() {
-    for seed in 0..SEEDS {
-        run(seed).unwrap();
-    }
+    assert_eq!(RUNS.len() as u64, SEEDS);
 }
 
 #[test]
 fn seeds_reach_shared_fetches_and_reads_of_blocks_that_are_here() {
     let (mut shared, mut without_wait) = (0, 0);
-    for event in (0..SEEDS).flat_map(|seed| run(seed).unwrap()) {
+    for event in RUNS.iter().flatten() {
         match event.kind {
             EventKind::FetchShared { .. } => shared += 1,
             EventKind::ReadAnswered { waited, .. } if waited.total().is_zero() => without_wait += 1,
@@ -51,6 +53,29 @@ fn seeds_reach_shared_fetches_and_reads_of_blocks_that_are_here() {
 
     assert!(shared > SEEDS, "{shared}");
     assert!(without_wait > SEEDS, "{without_wait}");
+}
+
+#[test]
+fn seeds_reach_several_saves_and_blocks_written_during_a_save() {
+    let (mut runs_with_several_saves, mut written_during_save) = (0, 0);
+    for run in RUNS.iter() {
+        let (mut saves, mut saving) = (0, false);
+        for event in run {
+            match event.kind {
+                EventKind::SaveStarted { .. } => (saves, saving) = (saves + 1, true),
+                EventKind::SaveFinished { .. } => saving = false,
+                EventKind::BlockWritten(_) if saving => written_during_save += 1,
+                _ => {}
+            }
+        }
+        runs_with_several_saves += u64::from(saves > 1);
+    }
+
+    assert!(
+        runs_with_several_saves > SEEDS / 4,
+        "{runs_with_several_saves}"
+    );
+    assert!(written_during_save > SEEDS / 5, "{written_during_save}");
 }
 
 #[test]
@@ -161,4 +186,39 @@ fn wrong_waiting_time_is_found() {
     });
 
     assert!(matches!(problem, Problem::WrongWait { .. }), "{problem:?}");
+}
+
+#[test]
+fn block_added_to_the_map_before_its_sync_is_found() {
+    let problem = problem_with(|input, step| {
+        if let Input::BlockWritten(block) = input {
+            step.actions.push(Action::AddToMap(vec![block]));
+        }
+    });
+
+    assert!(
+        matches!(problem, Problem::AddedToMapBeforeSync(_)),
+        "{problem:?}"
+    );
+}
+
+#[test]
+fn block_that_is_never_saved_is_found() {
+    let problem = problem_with(|_, step| {
+        step.actions
+            .retain(|action| !matches!(action, Action::WakeAt(_)));
+    });
+
+    assert!(matches!(problem, Problem::NeverSaved(_)), "{problem:?}");
+}
+
+#[test]
+fn run_that_never_ends_is_stopped() {
+    let problem = problem_with(|input, step| {
+        if input == Input::Woke {
+            step.actions.push(Action::WakeAt(Duration::ZERO));
+        }
+    });
+
+    assert_eq!(problem, Problem::NeverEnds);
 }

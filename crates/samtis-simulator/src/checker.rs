@@ -13,6 +13,9 @@ pub enum Problem {
     UnexpectedAnswer(ReadId),
     NeverAnswered(ReadId),
     AnswerNotReported(ReadId),
+    AddedToMapBeforeSync(Block),
+    NeverSaved(Block),
+    NeverEnds,
     WrongWait {
         read: ReadId,
         reported: Waited,
@@ -125,7 +128,7 @@ impl Checker {
         Ok(())
     }
 
-    pub(crate) fn finished(&self) -> Result<(), Problem> {
+    pub(crate) fn finished(&self, map: &BTreeSet<Block>) -> Result<(), Problem> {
         if let Some(block) = self.requested.difference(&self.reported_requests).next() {
             return Err(Problem::FetchNotReported(*block));
         }
@@ -136,6 +139,9 @@ impl Checker {
             if !read.reported {
                 return Err(Problem::AnswerNotReported(*id));
             }
+        }
+        if let Some(block) = self.requested.difference(map).next() {
+            return Err(Problem::NeverSaved(*block));
         }
         Ok(())
     }
