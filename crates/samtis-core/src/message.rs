@@ -2,7 +2,13 @@ use alloc::vec::Vec;
 use core::time::Duration;
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
-pub struct Block(pub u64);
+pub struct ImageId(pub usize);
+
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub struct Block {
+    pub image: ImageId,
+    pub number: u64,
+}
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub struct ReadId(pub u64);
@@ -10,6 +16,7 @@ pub struct ReadId(pub u64);
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Input {
     ReadArrived {
+        image: ImageId,
         read: ReadId,
         offset: u64,
         length: u64,
@@ -17,8 +24,8 @@ pub enum Input {
     BackgroundStarted,
     BlockFetched(Block),
     BlockWritten(Block),
-    DataSynced,
-    AddedToMap,
+    DataSynced(ImageId),
+    AddedToMap(ImageId),
     Woke,
 }
 
@@ -28,7 +35,7 @@ pub enum Action {
     FetchInBackground { first: Block, count: u64 },
     Write(Block),
     Answer(ReadId),
-    SyncData,
+    SyncData(ImageId),
     AddToMap(Vec<Block>),
     WakeAt(Duration),
 }
@@ -48,6 +55,7 @@ impl Waited {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum EventKind {
     ReadArrived {
+        image: ImageId,
         read: ReadId,
         offset: u64,
         length: u64,
@@ -75,13 +83,16 @@ pub enum EventKind {
     BlockFetched(Block),
     BlockWritten(Block),
     ReadAnswered {
+        image: ImageId,
         read: ReadId,
         waited: Waited,
     },
     SaveStarted {
+        image: ImageId,
         blocks: u64,
     },
     SaveFinished {
+        image: ImageId,
         blocks: u64,
         sync: Duration,
         map: Duration,

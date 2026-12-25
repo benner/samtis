@@ -9,7 +9,6 @@ const MICROSECONDS_PER_SECOND: u64 = 1_000_000;
 
 #[derive(Default)]
 pub(crate) struct Background {
-    next: u64,
     in_flight: u64,
     held_since: Option<Duration>,
     bytes_per_second: Option<u64>,
@@ -19,8 +18,8 @@ pub(crate) struct Background {
 }
 
 impl Background {
-    pub(crate) fn hold(&mut self, now: Duration, block_count: u64, step: &mut Step) {
-        if self.held_since.is_none() && self.next < block_count {
+    pub(crate) fn hold(&mut self, now: Duration, step: &mut Step) {
+        if self.held_since.is_none() {
             self.held_since = Some(now);
             step.report(now, EventKind::BackgroundHeld);
         }
@@ -35,6 +34,7 @@ impl Background {
     pub(crate) fn next_piece(
         &mut self,
         now: Duration,
+        next: &mut u64,
         block_count: u64,
         is_missing: impl Fn(u64) -> bool,
     ) -> Option<Range<u64>> {
@@ -43,12 +43,12 @@ impl Background {
         if self.in_flight + largest > window {
             return None;
         }
-        let first = (self.next..block_count).find(|&block| is_missing(block));
+        let first = (*next..block_count).find(|&block| is_missing(block));
         let first = first.unwrap_or(block_count);
         let longest = first..block_count.min(first + largest);
         let end = longest.clone().find(|&block| !is_missing(block));
-        self.next = end.unwrap_or(longest.end);
-        let piece = first..self.next;
+        *next = end.unwrap_or(longest.end);
+        let piece = first..*next;
         if piece.is_empty() {
             return None;
         }

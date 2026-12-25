@@ -1,7 +1,14 @@
 use std::time::Duration;
 
-use samtis_core::{Action, BLOCK_SIZE, Block, Core, EventKind, Input, Step};
+use samtis_core::{Action, BLOCK_SIZE, Block, Core, EventKind, ImageId, Input, Step};
 use samtis_simulator::{Conditions, PlannedRead, Problem, Program, Report, run_in};
+
+const IMAGE: ImageId = ImageId(0);
+
+fn numbered(number: u64) -> Block {
+    let image = IMAGE;
+    Block { image, number }
+}
 
 const DELAY: Duration = Duration::from_millis(40);
 const BYTES_PER_SECOND: u64 = 3_000_000;
@@ -45,7 +52,7 @@ fn urgent_read_waits_at_most_one_round_trip_and_a_second() {
     let mut waits: Vec<Duration> = (0..10)
         .flat_map(|run| {
             let conditions = conditions(scattered_reads(run));
-            waits_for_the_line(&run_in(&conditions, run, &mut Core::new(0)).unwrap())
+            waits_for_the_line(&run_in(&conditions, run, &mut Core::new(&[])).unwrap())
         })
         .collect();
     waits.sort_unstable();
@@ -60,7 +67,7 @@ fn urgent_read_waits_at_most_one_round_trip_and_a_second() {
 
 #[test]
 fn background_uses_nearly_the_whole_line() {
-    let report = run_in(&conditions(Vec::new()), 1, &mut Core::new(0)).unwrap();
+    let report = run_in(&conditions(Vec::new()), 1, &mut Core::new(&[])).unwrap();
 
     let last_block = report
         .events
@@ -93,7 +100,7 @@ fn problem_with(damage: impl FnMut(&mut Step)) -> Problem {
 }
 
 fn problem_in(conditions: &Conditions, damage: impl FnMut(&mut Step)) -> Problem {
-    let core = Core::new(0);
+    let core = Core::new(&[]);
     run_in(conditions, 1, &mut Damaged { core, damage })
         .unwrap_err()
         .problem
@@ -103,20 +110,20 @@ fn problem_in(conditions: &Conditions, damage: impl FnMut(&mut Step)) -> Problem
 fn background_request_while_a_read_waits_is_found() {
     let problem = problem_with(|step| {
         if matches!(step.actions.first(), Some(Action::Fetch(_))) {
-            let (first, count) = (Block(BLOCK_COUNT - 1), 1);
+            let (first, count) = (numbered(BLOCK_COUNT - 1), 1);
             step.actions
                 .push(Action::FetchInBackground { first, count });
         }
     });
 
-    assert_eq!(problem, Problem::BackgroundDuringRead(Block(1_023)));
+    assert_eq!(problem, Problem::BackgroundDuringRead(numbered(1_023)));
 }
 
 #[test]
 fn background_request_out_of_order_is_found() {
     let problem = problem_with(|step| step.actions.reverse());
 
-    assert_eq!(problem, Problem::BackgroundOutOfOrder(Block(2)));
+    assert_eq!(problem, Problem::BackgroundOutOfOrder(numbered(2)));
 }
 
 #[test]
@@ -127,20 +134,20 @@ fn second_background_request_of_a_block_is_found() {
         }
     });
 
-    assert_eq!(problem, Problem::FetchedTwice(Block(0)));
+    assert_eq!(problem, Problem::FetchedTwice(numbered(0)));
 }
 
 #[test]
 fn too_much_on_the_way_is_found() {
     let problem = problem_with(|step| {
-        let (first, count) = (Block(0), BLOCK_COUNT);
+        let (first, count) = (numbered(0), BLOCK_COUNT);
         step.actions = vec![Action::FetchInBackground { first, count }];
     });
 
     let half_a_second_and_a_block = BYTES_PER_SECOND / 2 / BLOCK_SIZE + 1;
     assert_eq!(
         problem,
-        Problem::TooMuchInBackground(Block(half_a_second_and_a_block))
+        Problem::TooMuchInBackground(numbered(half_a_second_and_a_block))
     );
 }
 
@@ -154,5 +161,5 @@ fn background_that_stops_early_is_found() {
         });
     });
 
-    assert_eq!(problem, Problem::NeverFetched(Block(2)));
+    assert_eq!(problem, Problem::NeverFetched(numbered(2)));
 }
