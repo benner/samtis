@@ -521,10 +521,10 @@ fn every_wrong_number_in_an_event_is_found() {
         },
         |kind, _| {
             if let EventKind::BackgroundRequested {
-                blocks_in_flight, ..
+                blocks_not_written, ..
             } = kind
             {
-                *blocks_in_flight += 1
+                *blocks_not_written += 1
             }
         },
         |kind, more| {

@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use samtis_core::{BACKGROUND_WINDOW, BLOCK_SIZE, ImageId, SAVE_INTERVAL};
+use samtis_core::{BLOCK_SIZE, ImageId, SAVE_INTERVAL, SPEED_INTERVAL};
 
 use crate::disk::Crash;
 use crate::random::Random;
@@ -59,8 +59,8 @@ impl Conditions {
     pub(crate) fn fastest_measured_speed(&self) -> u64 {
         let changed = self.speed_change.map(|change| change.bytes_per_second);
         let fastest = self.bytes_per_second.max(changed.unwrap_or_default());
-        let measured = BACKGROUND_WINDOW + self.longest_extra_delay;
-        fastest * measured.as_micros() as u64 / BACKGROUND_WINDOW.as_micros() as u64
+        let measured = SPEED_INTERVAL + self.longest_extra_delay;
+        fastest * measured.as_micros() as u64 / SPEED_INTERVAL.as_micros() as u64
     }
 
     pub(crate) fn random(random: &mut Random) -> Self {
