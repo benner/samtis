@@ -88,7 +88,7 @@ fn pauses_between_tries_grow_to_one_minute() {
             let early = core.handle(now - Duration::from_nanos(1), Input::Woke);
             let due = core.handle(now, Input::Woke);
             let again = core.handle(now, Input::Woke);
-            let failed = core.handle(now, Input::LineLost(DISK_C));
+            let failed = core.handle(now, Input::ConnectFailed(DISK_C));
 
             let image = DISK_C;
             assert_eq!(early, Step::default());
@@ -194,7 +194,7 @@ fn line_that_was_not_lost_cannot_come_back() {
 }
 
 #[test]
-#[should_panic(expected = "nobody asked to connect")]
+#[should_panic(expected = "the line is lost already")]
 fn line_is_not_lost_twice() {
     let mut core = Core::new(&[IMAGE_SIZE]);
     core.handle(at(0), Input::LineLost(DISK_C));
@@ -377,4 +377,20 @@ fn block_from_an_old_line_after_the_reconnect_is_refused() {
     core.handle(at(0), Input::LineLost(DISK_C));
     reconnect(&mut core, at(1));
     core.handle(at(1), Input::BlockFetched(in_c(0)));
+}
+
+#[test]
+#[should_panic(expected = "nobody asked to connect")]
+fn line_cannot_come_back_before_a_connect() {
+    let mut core = Core::new(&[IMAGE_SIZE]);
+    core.handle(at(0), Input::LineLost(DISK_C));
+    core.handle(at(0), Input::LineReady(DISK_C));
+}
+
+#[test]
+#[should_panic(expected = "nobody asked to connect")]
+fn connect_cannot_fail_before_it_started() {
+    let mut core = Core::new(&[IMAGE_SIZE]);
+    core.handle(at(0), Input::LineLost(DISK_C));
+    core.handle(at(0), Input::ConnectFailed(DISK_C));
 }

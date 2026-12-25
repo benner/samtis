@@ -28,6 +28,7 @@ pub enum Input {
     AddedToMap(ImageId),
     LineLost(ImageId),
     LineReady(ImageId),
+    ConnectFailed(ImageId),
     Woke,
 }
 

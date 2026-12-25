@@ -206,6 +206,7 @@ impl World {
                 self.servers[image.0].connection = Connection::Lost;
                 self.checker.line_lost(image)?;
             }
+            Input::ConnectFailed(image) => self.servers[image.0].connection = Connection::Lost,
             Input::LineReady(image) => {
                 self.servers[image.0].connection = Connection::Ready;
                 self.checker.line_ready(image);
@@ -218,16 +219,18 @@ impl World {
     fn cut(&mut self, cut: Cut) -> Option<Input> {
         let server = &mut self.servers[cut.image.0];
         server.away_until = server.away_until.max(self.now + cut.lasts);
-        if server.connection == Connection::Lost {
-            return None;
-        }
+        let input = match server.connection {
+            Connection::Lost => return None,
+            Connection::Connecting => Input::ConnectFailed(cut.image),
+            Connection::Ready => Input::LineLost(cut.image),
+        };
         let mut late_blocks = Vec::new();
         self.schedule.retain(|_, happening| match happening {
             Happening::Input(Input::BlockFetched(block)) if block.image == cut.image => {
                 late_blocks.push(*block);
                 false
             }
-            Happening::Input(Input::LineLost(image) | Input::LineReady(image)) => {
+            Happening::Input(Input::ConnectFailed(image) | Input::LineReady(image)) => {
                 *image != cut.image
             }
             _ => true,
@@ -238,7 +241,7 @@ impl World {
                 self.schedule(arrived, Input::BlockFetched(block));
             }
         }
-        Some(Input::LineLost(cut.image))
+        Some(input)
     }
 
     fn connect(&mut self, image: ImageId) -> Result<(), Problem> {
@@ -249,7 +252,7 @@ impl World {
         server.connection = Connection::Connecting;
         let finished = self.now + server.delay;
         let is_away = finished < server.away_until;
-        let result = [Input::LineReady(image), Input::LineLost(image)][usize::from(is_away)];
+        let result = [Input::LineReady(image), Input::ConnectFailed(image)][usize::from(is_away)];
         self.schedule(finished, result);
         Ok(())
     }

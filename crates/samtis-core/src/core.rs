@@ -88,6 +88,11 @@ impl Core {
             Input::DataSynced(image) => self.images[image.0].saver.data_synced(now, &mut step),
             Input::AddedToMap(image) => self.images[image.0].saver.added_to_map(now, &mut step),
             Input::LineLost(image) => self.line_lost(now, image, &mut step),
+            Input::ConnectFailed(image) => {
+                let lost_line = self.images[image.0].lost_line.as_mut();
+                let lost_line = lost_line.expect("the line was lost");
+                lost_line.connect_failed(now, &mut step);
+            }
             Input::LineReady(image) => self.line_ready(now, image, &mut step),
             Input::Woke => {
                 for image in &mut self.images {
@@ -229,10 +234,7 @@ impl Core {
 
     fn line_lost(&mut self, now: Duration, image: ImageId, step: &mut Step) {
         let state = &mut self.images[image.0];
-        if let Some(lost_line) = &mut state.lost_line {
-            lost_line.connect_failed(now, step);
-            return;
-        }
+        assert!(state.lost_line.is_none(), "the line is lost already");
         let (mut blocks, mut background_blocks) = (0, 0);
         self.pending_blocks.retain(|block, pending_block| {
             if block.image != image || pending_block.stage != Stage::Fetching {

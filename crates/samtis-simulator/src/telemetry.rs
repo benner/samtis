@@ -115,6 +115,11 @@ impl Telemetry {
                     })
             }
             Input::LineLost(image) => Some(self.line_lost(now, image)),
+            Input::ConnectFailed(image) => self.lost_lines.get_mut(&image).map(|lost_line| {
+                let pause = lost_line.pause();
+                lost_line.connect_at = now + pause;
+                EventKind::ConnectFailed { image, pause }
+            }),
             Input::LineReady(image) => {
                 if self.not_written.iter().all(|block| block.image == image) {
                     self.shortest_round_trip = None;
@@ -140,11 +145,6 @@ impl Telemetry {
     }
 
     fn line_lost(&mut self, now: Duration, image: ImageId) -> EventKind {
-        if let Some(lost_line) = self.lost_lines.get_mut(&image) {
-            let pause = lost_line.pause();
-            lost_line.connect_at = now + pause;
-            return EventKind::ConnectFailed { image, pause };
-        }
         let attempts_before = match self.attempts_without_a_block.remove(&image) {
             Some((ready, attempts)) if now - ready < LONGEST_CONNECT_PAUSE => attempts,
             _ => 0,

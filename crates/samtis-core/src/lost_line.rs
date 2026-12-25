@@ -47,7 +47,7 @@ impl LostLine {
     }
 
     pub(crate) fn connect_failed(&mut self, now: Duration, step: &mut Step) {
-        assert!(self.connect_at.is_none(), "nobody asked to connect");
+        self.assert_connecting();
         let (image, pause) = (self.image, self.schedule_next_attempt(now, step));
         step.report(now, EventKind::ConnectFailed { image, pause });
     }
@@ -64,6 +64,7 @@ impl LostLine {
     }
 
     pub(crate) fn restored(self, now: Duration, step: &mut Step) -> Trust {
+        self.assert_connecting();
         step.report(
             now,
             EventKind::LineRestored {
@@ -76,6 +77,10 @@ impl LostLine {
             failed_attempts: self.attempts_before + self.attempts,
             ready_since: now,
         }
+    }
+
+    fn assert_connecting(&self) {
+        assert!(self.connect_at.is_none(), "nobody asked to connect");
     }
 
     fn schedule_next_attempt(&mut self, now: Duration, step: &mut Step) -> Duration {
