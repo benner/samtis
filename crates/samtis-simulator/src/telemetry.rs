@@ -97,7 +97,7 @@ impl Telemetry {
             }
             Input::BlockWritten(block) => {
                 self.not_written.remove(&block);
-                self.blocks_in_flight -= u64::from(self.in_background.remove(&block));
+                self.background_block_gone(block);
                 Some(EventKind::BlockWritten(block))
             }
             Input::DataSynced(image) => {
@@ -159,12 +159,22 @@ impl Telemetry {
         self.lost_lines.insert(image, lost_line);
         let is_lost = |block: &Block, _: &mut Duration| block.image == image;
         let mut blocks = 0;
-        for (block, _) in self.requested.extract_if(.., is_lost) {
+        let lost: Vec<Block> = self
+            .requested
+            .extract_if(.., is_lost)
+            .map(|(block, _)| block)
+            .collect();
+        for block in lost {
             blocks += 1;
             self.not_written.remove(&block);
-            self.blocks_in_flight -= u64::from(self.in_background.remove(&block));
+            self.background_block_gone(block);
         }
         EventKind::LineLost { image, blocks }
+    }
+
+    fn background_block_gone(&mut self, block: Block) {
+        let gone = u64::from(self.in_background.remove(&block));
+        self.blocks_in_flight = self.blocks_in_flight.saturating_sub(gone);
     }
 
     pub(crate) fn action(&mut self, now: Duration, action: &Action) {
@@ -245,10 +255,10 @@ impl Telemetry {
             EventKind::RoundTripMeasured { shortest } => {
                 let previous = self.shortest_round_trip.replace(shortest);
                 let is_old = now - self.round_trip_since >= ROUND_TRIP_INTERVAL;
-                if previous.is_none() || is_old {
+                let is_shorter = previous.is_none_or(|previous| shortest < previous);
+                if previous.is_none() || !is_shorter {
                     self.round_trip_since = now;
                 }
-                let is_shorter = previous.is_none_or(|previous| shortest < previous);
                 shortest == self.round_trip && (is_shorter || is_old)
             }
             EventKind::SpeedMeasured {

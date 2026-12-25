@@ -110,6 +110,27 @@ impl Conditions {
                 lasts: random.microseconds(0..=longest_cut),
             });
         }
+        for image in 0..conditions.image_sizes.len() {
+            let cuts = conditions.cuts.iter().filter(|cut| cut.image.0 == image);
+            let mut moments: Vec<Duration> = cuts.map(|cut| cut.at).collect();
+            moments.push(Duration::ZERO);
+            moments.push(random.microseconds(0..=end.as_micros() as u64));
+            for at in moments {
+                if random.number(0..=2) == 0 {
+                    conditions.delay_changes.push(DelayChange {
+                        at,
+                        image: ImageId(image),
+                        delay: random.microseconds(1_000..=longest_delay),
+                    });
+                }
+            }
+        }
+        if random.number(0..=3) == 0 {
+            conditions.speed_change = Some(SpeedChange {
+                at: random.microseconds(0..=end.as_micros() as u64),
+                bytes_per_second: random.number(1_000_000..=fastest_line),
+            });
+        }
         conditions
     }
 }

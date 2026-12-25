@@ -8,8 +8,8 @@ use samtis_core::{
     ReadId, Step,
 };
 use samtis_simulator::{
-    Conditions, Crash, Failure, PlannedRead, Problem, Program, Report, Restart, run, run_in,
-    run_with,
+    Conditions, Crash, Cut, DelayChange, Failure, PlannedRead, Problem, Program, Report, Restart,
+    run, run_in, run_with,
 };
 
 const IMAGE: ImageId = ImageId(0);
@@ -429,10 +429,10 @@ impl Program for HidesFetchesUntilRestart {
 
 #[test]
 fn fetch_event_that_is_missing_before_a_crash_is_found() {
+    let is_lost = |event: &Event| matches!(event.kind, EventKind::LineLost { .. });
     let had_blocks = |run: &Report| {
-        run.restarts
-            .first()
-            .is_some_and(|restart| restart.saved_blocks > 0)
+        let had_blocks = |restart: &Restart| restart.saved_blocks > 0;
+        run.restarts.first().is_some_and(had_blocks) && !run.events.iter().any(is_lost)
     };
     let seed = RUNS.iter().position(had_blocks).unwrap();
     let (core, starts) = (Core::new(&[]), 0);
@@ -801,4 +801,69 @@ fn crash_empties_the_line() {
     let is_fetched = |event: &&Event| matches!(event.kind, EventKind::BlockFetched(_));
     let fetched = report.events.iter().rfind(is_fetched).unwrap();
     assert_eq!(fetched.at, Duration::from_millis(2_540));
+}
+
+#[test]
+fn missing_event_about_a_shared_block_is_found() {
+    let cut = Cut {
+        at: Duration::from_millis(1),
+        image: IMAGE,
+        lasts: Duration::from_secs(5),
+    };
+    for cuts in [vec![], vec![cut]] {
+        let conditions = Conditions {
+            cuts,
+            ..one_image(&[(2, 0, 1), (3, 0, 1)], None)
+        };
+        let is_shared = |event: &Event| matches!(event.kind, EventKind::FetchShared { .. });
+        let core = Core::new(&[]);
+        let damage = |_, step: &mut Step| step.events.retain(|event| !is_shared(event));
+        let failure = run_in(&conditions, 1, &mut Damaged { core, damage }).unwrap_err();
+
+        let missing = EventKind::FetchShared {
+            block: numbered(0),
+            read: ReadId(1),
+        };
+        assert_eq!(failure.problem, Problem::EventMissing(missing));
+    }
+}
+
+#[test]
+fn every_image_has_its_own_delay_and_it_can_change() {
+    let second_image = ImageId(1);
+    let change = |seconds, image, milliseconds| DelayChange {
+        at: Duration::from_secs(seconds),
+        image,
+        delay: Duration::from_millis(milliseconds),
+    };
+    let read = |seconds, image, number| PlannedRead {
+        at: Duration::from_secs(seconds),
+        image,
+        offset: number * BLOCK_SIZE,
+        length: 1,
+    };
+    let conditions = Conditions {
+        image_sizes: vec![10 * BLOCK_SIZE; 2],
+        bytes_per_second: 100 * BLOCK_SIZE,
+        delay_changes: vec![change(0, second_image, 300), change(5, IMAGE, 100)],
+        reads: vec![
+            read(1, IMAGE, 0),
+            read(2, second_image, 0),
+            read(6, IMAGE, 1),
+            read(7, second_image, 1),
+        ],
+        ..one_image(&[], None)
+    };
+
+    let report = run_in(&conditions, 1, &mut Core::new(&[])).unwrap();
+
+    let waits: Vec<u128> = report
+        .events
+        .iter()
+        .filter_map(|event| match event.kind {
+            EventKind::ReadAnswered { waited, .. } => Some(waited.line.as_millis()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(waits, [50, 310, 110, 310]);
 }

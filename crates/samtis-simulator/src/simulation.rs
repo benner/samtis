@@ -354,6 +354,7 @@ impl World {
             self.telemetry.event(self.now, event, line)?;
             self.report.events.push(event);
         }
+        self.checker.step_finished()?;
         self.telemetry.step_finished(line)
     }
 
