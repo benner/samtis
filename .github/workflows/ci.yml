@@ -63,3 +63,6 @@ jobs:
           name: pr-coverage
           path: pr/
           if-no-files-found: error
+      - name: Require every line to be covered
+        run: |-
+          cargo llvm-cov report --show-missing-lines --fail-under-lines 100
