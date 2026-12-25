@@ -14,6 +14,7 @@ pub enum Input {
         offset: u64,
         length: u64,
     },
+    BackgroundStarted,
     BlockFetched(Block),
     BlockWritten(Block),
     DataSynced,
@@ -24,6 +25,7 @@ pub enum Input {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Action {
     Fetch(Block),
+    FetchInBackground { first: Block, count: u64 },
     Write(Block),
     Answer(ReadId),
     SyncData,
@@ -57,6 +59,18 @@ pub enum EventKind {
     FetchShared {
         block: Block,
         read: ReadId,
+    },
+    BackgroundRequested {
+        first: Block,
+        count: u64,
+        in_flight: u64,
+    },
+    BackgroundHeld,
+    BackgroundReleased {
+        held: Duration,
+    },
+    SpeedMeasured {
+        bytes_per_second: u64,
     },
     BlockFetched(Block),
     BlockWritten(Block),

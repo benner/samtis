@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
-use samtis_core::{Action, BLOCK_SIZE, Core, Event, Input, ReadId, SAVE_INTERVAL, Step};
+use samtis_core::{Action, BLOCK_SIZE, Block, Core, Event, Input, ReadId, SAVE_INTERVAL, Step};
 
 use crate::checker::{Checker, Problem};
 use crate::disk::{Crash, Disk, Interrupted, bytes_of};
@@ -61,6 +61,7 @@ struct World {
     schedule: BTreeMap<(Duration, u64), Happening>,
     scheduled: u64,
     checker: Checker,
+    in_background: bool,
     report: Report,
 }
 
@@ -81,9 +82,11 @@ impl World {
             schedule: BTreeMap::new(),
             scheduled: 0,
             checker: Checker::default(),
+            in_background: false,
             report: Report::default(),
         };
         world.schedule_reads();
+        world.in_background = world.random.number(0..=1) == 1;
         world
     }
 
@@ -141,7 +144,7 @@ impl World {
             Input::BlockWritten(block) => self.disk.finish_write(block, &self.original),
             Input::DataSynced => self.disk.finish_sync(),
             Input::AddedToMap => self.disk.finish_adding_to_map(),
-            Input::Woke => {}
+            Input::BackgroundStarted | Input::Woke => {}
         }
     }
 
@@ -164,8 +167,16 @@ impl World {
             unsaved_blocks,
             interrupted,
         });
-        program.start(self.image_size(), map.iter().copied().collect());
+        self.start(program);
         Ok(())
+    }
+
+    fn start(&mut self, program: &mut dyn Program) {
+        let saved = self.disk.map().iter().copied().collect();
+        program.start(self.image_size(), saved);
+        if self.in_background {
+            self.schedule(self.now, Input::BackgroundStarted);
+        }
     }
 
     fn follow(&mut self, step: Step) -> Result<(), Problem> {
@@ -177,6 +188,14 @@ impl World {
                         .line
                         .deliver(self.now, bytes_of(block, self.original.len()).len() as u64);
                     self.schedule(delivered, Input::BlockFetched(block));
+                }
+                Action::FetchInBackground { first, count } => {
+                    for block in (first.0..first.0 + count).map(Block) {
+                        self.checker.fetch_requested_in_background(block)?;
+                        let length = bytes_of(block, self.original.len()).len() as u64;
+                        let delivered = self.line.deliver(self.now, length);
+                        self.schedule(delivered, Input::BlockFetched(block));
+                    }
                 }
                 Action::Write(block) => {
                     self.disk.start_write(block);
@@ -223,7 +242,7 @@ impl World {
     }
 
     fn play(&mut self, program: &mut dyn Program) -> Result<(), Problem> {
-        program.start(self.image_size(), Vec::new());
+        self.start(program);
         for _ in 0..STEP_LIMIT {
             match self.next() {
                 Some(Happening::Input(input)) => {

@@ -1,0 +1,97 @@
+use core::ops::Range;
+use core::time::Duration;
+
+use crate::{BACKGROUND_WINDOW, BLOCK_SIZE, EventKind, Step};
+
+const SMALLEST_WINDOW_BLOCKS: u64 = 256 * 1024 / BLOCK_SIZE;
+const LARGEST_PIECE_BLOCKS: u64 = 1024 * 1024 / BLOCK_SIZE;
+const MICROSECONDS_PER_SECOND: u64 = 1_000_000;
+
+#[derive(Default)]
+pub(crate) struct Background {
+    next: u64,
+    in_flight: u64,
+    held_since: Option<Duration>,
+    bytes_per_second: Option<u64>,
+    measured_until: Duration,
+    measured_time: Duration,
+    measured_bytes: u64,
+}
+
+impl Background {
+    pub(crate) fn hold(&mut self, now: Duration, block_count: u64, step: &mut Step) {
+        if self.held_since.is_none() && self.next < block_count {
+            self.held_since = Some(now);
+            step.report(now, EventKind::BackgroundHeld);
+        }
+    }
+
+    pub(crate) fn release(&mut self, now: Duration, step: &mut Step) {
+        if let Some(since) = self.held_since.take() {
+            step.report(now, EventKind::BackgroundReleased { held: now - since });
+        }
+    }
+
+    pub(crate) fn next_piece(
+        &mut self,
+        now: Duration,
+        block_count: u64,
+        is_missing: impl Fn(u64) -> bool,
+    ) -> Option<Range<u64>> {
+        let window = self.window_blocks();
+        let largest = (window / 2).min(LARGEST_PIECE_BLOCKS);
+        if self.in_flight + largest > window {
+            return None;
+        }
+        let first = (self.next..block_count).find(|&block| is_missing(block));
+        let first = first.unwrap_or(block_count);
+        let longest = first..block_count.min(first + largest);
+        let end = longest.clone().find(|&block| !is_missing(block));
+        self.next = end.unwrap_or(longest.end);
+        let piece = first..self.next;
+        if piece.is_empty() {
+            return None;
+        }
+        if self.in_flight == 0 {
+            self.measured_until = now;
+        }
+        self.in_flight += piece.end - piece.start;
+        Some(piece)
+    }
+
+    pub(crate) fn in_flight(&self) -> u64 {
+        self.in_flight
+    }
+
+    pub(crate) fn measure(&mut self, now: Duration, bytes: u64, step: &mut Step) {
+        if self.in_flight == 0 {
+            return;
+        }
+        self.measured_time += now - self.measured_until;
+        self.measured_until = now;
+        self.measured_bytes += bytes;
+        if self.measured_time < BACKGROUND_WINDOW {
+            return;
+        }
+        let microseconds = self.measured_time.as_micros() as u64;
+        let measured = self.measured_bytes * MICROSECONDS_PER_SECOND / microseconds;
+        let bytes_per_second = self
+            .bytes_per_second
+            .map_or(measured, |previous| previous.midpoint(measured));
+        self.bytes_per_second = Some(bytes_per_second);
+        self.measured_time = Duration::ZERO;
+        self.measured_bytes = 0;
+        step.report(now, EventKind::SpeedMeasured { bytes_per_second });
+    }
+
+    pub(crate) fn block_arrived(&mut self) {
+        self.in_flight -= 1;
+    }
+
+    fn window_blocks(&self) -> u64 {
+        let microseconds = BACKGROUND_WINDOW.as_micros() as u64;
+        let bytes =
+            self.bytes_per_second.unwrap_or_default() * microseconds / MICROSECONDS_PER_SECOND;
+        (bytes / BLOCK_SIZE).max(SMALLEST_WINDOW_BLOCKS)
+    }
+}
