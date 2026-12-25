@@ -2,7 +2,7 @@ use alloc::vec::Vec;
 use core::mem;
 use core::time::Duration;
 
-use crate::{Action, BLOCK_SIZE, Block, EventKind, SAVE_INTERVAL, SAVE_SIZE, Step};
+use crate::{Action, BLOCK_SIZE, Block, EventKind, ImageId, SAVE_INTERVAL, SAVE_SIZE, Step};
 
 struct Save {
     blocks: Vec<Block>,
@@ -10,14 +10,23 @@ struct Save {
     synced: Option<Duration>,
 }
 
-#[derive(Default)]
 pub(crate) struct Saver {
+    image: ImageId,
     waiting: Vec<Block>,
     waiting_since: Duration,
     running: Option<Save>,
 }
 
 impl Saver {
+    pub(crate) fn new(image: ImageId) -> Self {
+        Self {
+            image,
+            waiting: Vec::new(),
+            waiting_since: Duration::ZERO,
+            running: None,
+        }
+    }
+
     pub(crate) fn block_written(&mut self, now: Duration, block: Block, step: &mut Step) {
         if self.waiting.is_empty() {
             self.waiting_since = now;
@@ -37,10 +46,11 @@ impl Saver {
         step.report(
             now,
             EventKind::SaveStarted {
+                image: self.image,
                 blocks: blocks.len() as u64,
             },
         );
-        step.actions.push(Action::SyncData);
+        step.actions.push(Action::SyncData(self.image));
         self.running = Some(Save {
             blocks,
             started: now,
@@ -64,6 +74,7 @@ impl Saver {
         step.report(
             now,
             EventKind::SaveFinished {
+                image: self.image,
                 blocks: save.blocks.len() as u64,
                 sync: synced - save.started,
                 map: now - synced,

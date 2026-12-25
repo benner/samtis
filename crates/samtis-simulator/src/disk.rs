@@ -126,16 +126,17 @@ impl Disk {
 }
 
 pub(crate) fn bytes_of(block: Block, image_size: usize) -> Range<usize> {
-    let start = (block.0 * BLOCK_SIZE) as usize;
+    let start = (block.number * BLOCK_SIZE) as usize;
     start..image_size.min(start + BLOCK_SIZE as usize)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::numbered;
 
-    const FIRST: Block = Block(0);
-    const SECOND: Block = Block(1);
+    const FIRST: Block = numbered(0);
+    const SECOND: Block = numbered(1);
     const IMAGE_SIZE: usize = 2 * BLOCK_SIZE as usize;
 
     fn write(disk: &mut Disk, block: Block) {

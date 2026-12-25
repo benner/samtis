@@ -1,13 +1,14 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
-use samtis_core::{Action, BLOCK_SIZE, Block, Core, Event, Input, ReadId, Step};
+use samtis_core::{Action, BLOCK_SIZE, Core, Event, Input, ReadId, Step};
 
 use crate::checker::{Checker, Problem};
 use crate::conditions::Conditions;
 use crate::disk::{Crash, Disk, Interrupted, bytes_of};
 use crate::program::Program;
 use crate::random::Random;
+use crate::{IMAGE, numbered};
 
 const STEP_LIMIT: u64 = 10_000;
 
@@ -85,6 +86,7 @@ impl World {
         };
         for (read, planned) in (0..).zip(&conditions.reads) {
             let input = Input::ReadArrived {
+                image: IMAGE,
                 read: ReadId(read),
                 offset: planned.offset,
                 length: planned.length,
@@ -122,14 +124,15 @@ impl World {
                 read,
                 offset,
                 length,
+                ..
             } => {
                 let end = (offset + length).min(self.image_size());
                 self.checker.read_arrived(self.now, read, offset..end);
             }
             Input::BlockFetched(block) => self.checker.block_fetched(self.now, block),
             Input::BlockWritten(block) => self.disk.finish_write(block, &self.original),
-            Input::DataSynced => self.disk.finish_sync(),
-            Input::AddedToMap => self.disk.finish_adding_to_map(),
+            Input::DataSynced(_) => self.disk.finish_sync(),
+            Input::AddedToMap(_) => self.disk.finish_adding_to_map(),
             Input::BackgroundStarted | Input::Woke => {}
         }
     }
@@ -176,7 +179,7 @@ impl World {
                     self.schedule(delivered, Input::BlockFetched(block));
                 }
                 Action::FetchInBackground { first, count } => {
-                    for block in (first.0..first.0 + count).map(Block) {
+                    for block in (first.number..first.number + count).map(numbered) {
                         self.checker.fetch_requested_in_background(block)?;
                         let length = bytes_of(block, self.original.len()).len() as u64;
                         let delivered = self.line.deliver(self.now, length);
@@ -188,15 +191,15 @@ impl World {
                     let written = self.now + self.random.microseconds(0..=200_000);
                     self.schedule(written, Input::BlockWritten(block));
                 }
-                Action::SyncData => {
+                Action::SyncData(_) => {
                     self.disk.start_sync()?;
                     let synced = self.now + self.random.microseconds(0..=3_000_000);
-                    self.schedule(synced, Input::DataSynced);
+                    self.schedule(synced, Input::DataSynced(IMAGE));
                 }
                 Action::AddToMap(blocks) => {
                     self.disk.start_adding_to_map(blocks)?;
                     let written = self.now + self.random.microseconds(0..=1_000_000);
-                    self.schedule(written, Input::AddedToMap);
+                    self.schedule(written, Input::AddedToMap(IMAGE));
                 }
                 Action::WakeAt(time) => self.schedule(time.max(self.now), Input::Woke),
                 Action::Answer(read) => {

@@ -5,13 +5,14 @@ extern crate alloc;
 mod background;
 mod block_set;
 mod core;
+mod image;
 mod message;
 mod saver;
 
 use ::core::time::Duration;
 
 pub use crate::core::Core;
-pub use crate::message::{Action, Block, Event, EventKind, Input, ReadId, Step, Waited};
+pub use crate::message::{Action, Block, Event, EventKind, ImageId, Input, ReadId, Step, Waited};
 
 pub const BLOCK_SIZE: u64 = 64 * 1024;
 pub const BACKGROUND_WINDOW: Duration = Duration::from_millis(500);

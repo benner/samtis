@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 use std::time::Duration;
 
+use crate::numbered;
 use samtis_core::{BACKGROUND_WINDOW, BLOCK_SIZE, Block, Event, EventKind, ReadId, Waited};
 
 const SMALLEST_BACKGROUND_LIMIT: u64 = 256 * 1024;
@@ -78,7 +79,7 @@ impl Checker {
         let wanted = self
             .reads
             .values()
-            .any(|read| read.answered.is_none() && blocks(&read.bytes).contains(&block.0));
+            .any(|read| read.answered.is_none() && blocks(&read.bytes).contains(&block.number));
         if wanted {
             Ok(())
         } else {
@@ -90,13 +91,13 @@ impl Checker {
         if self.a_read_waits_for_the_line() {
             return Err(Problem::BackgroundDuringRead(block));
         }
-        while self.requested.contains(&Block(self.first_missing)) {
+        while self.requested.contains(&numbered(self.first_missing)) {
             self.first_missing += 1;
         }
         if !self.requested.insert(block) {
             return Err(Problem::FetchedTwice(block));
         }
-        if block.0 != self.first_missing {
+        if block.number != self.first_missing {
             return Err(Problem::BackgroundOutOfOrder(block));
         }
         self.background_on_the_way.insert(block);
@@ -113,7 +114,7 @@ impl Checker {
         self.reads
             .values()
             .filter(|read| read.answered.is_none())
-            .any(|read| blocks(&read.bytes).map(Block).any(on_the_way))
+            .any(|read| blocks(&read.bytes).map(numbered).any(on_the_way))
     }
 
     pub(crate) fn block_fetched(&mut self, now: Duration, block: Block) {
@@ -137,7 +138,7 @@ impl Checker {
         let last_fetch = self
             .fetched
             .iter()
-            .filter(|(block, _)| blocks(&read.bytes).contains(&block.0))
+            .filter(|(block, _)| blocks(&read.bytes).contains(&block.number))
             .map(|(_, fetched)| *fetched)
             .max()
             .unwrap_or_default()
@@ -161,11 +162,11 @@ impl Checker {
                 Ok(())
             }
             EventKind::BackgroundRequested { first, count, .. } => {
-                let blocks = (first.0..first.0 + count).map(Block);
+                let blocks = (first.number..first.number + count).map(numbered);
                 self.reported_requests.extend(blocks);
                 Ok(())
             }
-            EventKind::ReadAnswered { read, waited } => self.answer_reported(read, waited),
+            EventKind::ReadAnswered { read, waited, .. } => self.answer_reported(read, waited),
             _ => Ok(()),
         }
     }
@@ -208,7 +209,7 @@ impl Checker {
         background_blocks: u64,
     ) -> Result<(), Problem> {
         self.everything_is_reported()?;
-        let mut wanted = (0..background_blocks).map(Block);
+        let mut wanted = (0..background_blocks).map(numbered);
         if let Some(block) = wanted.find(|block| !self.requested.contains(block)) {
             return Err(Problem::NeverFetched(block));
         }

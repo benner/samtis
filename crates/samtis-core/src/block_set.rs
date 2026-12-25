@@ -17,11 +17,11 @@ impl BlockSet {
     }
 
     pub(crate) fn contains(&self, block: Block) -> bool {
-        self.words[word_index(block.0)] & bit(block) != 0
+        self.words[word_index(block.number)] & bit(block) != 0
     }
 
     pub(crate) fn insert(&mut self, block: Block) {
-        self.words[word_index(block.0)] |= bit(block);
+        self.words[word_index(block.number)] |= bit(block);
     }
 }
 
@@ -30,22 +30,28 @@ fn word_index(position: u64) -> usize {
 }
 
 fn bit(block: Block) -> u64 {
-    1 << (block.0 % BITS_PER_WORD)
+    1 << (block.number % BITS_PER_WORD)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ImageId;
+
+    fn numbered(number: u64) -> Block {
+        let image = ImageId(0);
+        Block { image, number }
+    }
 
     #[test]
     fn inserting_a_block_does_not_touch_its_neighbors() {
         let mut blocks = BlockSet::new(130);
         for inserted in [0, 63, 64, 129] {
-            blocks.insert(Block(inserted));
+            blocks.insert(numbered(inserted));
         }
 
         let found: Vec<u64> = (0..130)
-            .filter(|&block| blocks.contains(Block(block)))
+            .filter(|&block| blocks.contains(numbered(block)))
             .collect();
 
         assert_eq!(found, [0, 63, 64, 129]);

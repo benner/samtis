@@ -1,7 +1,14 @@
 use std::time::Duration;
 
-use samtis_core::{Action, BLOCK_SIZE, Block, Core, EventKind, Input, Step};
+use samtis_core::{Action, BLOCK_SIZE, Block, Core, EventKind, ImageId, Input, Step};
 use samtis_simulator::{Conditions, PlannedRead, Problem, Program, Report, run_in};
+
+const IMAGE: ImageId = ImageId(0);
+
+fn numbered(number: u64) -> Block {
+    let image = IMAGE;
+    Block { image, number }
+}
 
 const DELAY: Duration = Duration::from_millis(40);
 const BYTES_PER_SECOND: u64 = 3_000_000;
@@ -103,20 +110,20 @@ fn problem_in(conditions: &Conditions, damage: impl FnMut(&mut Step)) -> Problem
 fn background_request_while_a_read_waits_is_found() {
     let problem = problem_with(|step| {
         if matches!(step.actions.first(), Some(Action::Fetch(_))) {
-            let (first, count) = (Block(BLOCK_COUNT - 1), 1);
+            let (first, count) = (numbered(BLOCK_COUNT - 1), 1);
             step.actions
                 .push(Action::FetchInBackground { first, count });
         }
     });
 
-    assert_eq!(problem, Problem::BackgroundDuringRead(Block(1_023)));
+    assert_eq!(problem, Problem::BackgroundDuringRead(numbered(1_023)));
 }
 
 #[test]
 fn background_request_out_of_order_is_found() {
     let problem = problem_with(|step| step.actions.reverse());
 
-    assert_eq!(problem, Problem::BackgroundOutOfOrder(Block(2)));
+    assert_eq!(problem, Problem::BackgroundOutOfOrder(numbered(2)));
 }
 
 #[test]
@@ -127,20 +134,20 @@ fn second_background_request_of_a_block_is_found() {
         }
     });
 
-    assert_eq!(problem, Problem::FetchedTwice(Block(0)));
+    assert_eq!(problem, Problem::FetchedTwice(numbered(0)));
 }
 
 #[test]
 fn too_much_on_the_way_is_found() {
     let problem = problem_with(|step| {
-        let (first, count) = (Block(0), BLOCK_COUNT);
+        let (first, count) = (numbered(0), BLOCK_COUNT);
         step.actions = vec![Action::FetchInBackground { first, count }];
     });
 
     let half_a_second_and_a_block = BYTES_PER_SECOND / 2 / BLOCK_SIZE + 1;
     assert_eq!(
         problem,
-        Problem::TooMuchInBackground(Block(half_a_second_and_a_block))
+        Problem::TooMuchInBackground(numbered(half_a_second_and_a_block))
     );
 }
 
@@ -154,5 +161,5 @@ fn background_that_stops_early_is_found() {
         });
     });
 
-    assert_eq!(problem, Problem::NeverFetched(Block(2)));
+    assert_eq!(problem, Problem::NeverFetched(numbered(2)));
 }

@@ -1,11 +1,18 @@
 use std::sync::LazyLock;
 use std::time::Duration;
 
-use samtis_core::{Action, BLOCK_SIZE, Block, Core, EventKind, Input, ReadId, Step};
+use samtis_core::{Action, BLOCK_SIZE, Block, Core, EventKind, ImageId, Input, ReadId, Step};
 use samtis_simulator::{
     Conditions, Crash, Failure, PlannedRead, Problem, Program, Report, Restart, run, run_in,
     run_with,
 };
+
+const IMAGE: ImageId = ImageId(0);
+
+fn numbered(number: u64) -> Block {
+    let image = IMAGE;
+    Block { image, number }
+}
 
 const SEEDS: u64 = 1_000;
 
@@ -145,9 +152,9 @@ fn second_fetch_of_a_block_is_found() {
 
 #[test]
 fn fetch_that_no_read_needs_is_found() {
-    let problem = problem_with(|_, step| step.actions.insert(0, Action::Fetch(Block(u64::MAX))));
+    let problem = problem_with(|_, step| step.actions.insert(0, Action::Fetch(numbered(u64::MAX))));
 
-    assert_eq!(problem, Problem::FetchedWithoutReader(Block(u64::MAX)));
+    assert_eq!(problem, Problem::FetchedWithoutReader(numbered(u64::MAX)));
 }
 
 #[test]
@@ -265,8 +272,8 @@ fn run_that_never_ends_is_stopped() {
 #[test]
 fn second_sync_during_a_sync_is_found() {
     let problem = problem_with(|_, step| {
-        if step.actions.contains(&Action::SyncData) {
-            step.actions.push(Action::SyncData);
+        if step.actions.contains(&Action::SyncData(IMAGE)) {
+            step.actions.push(Action::SyncData(IMAGE));
         }
     });
 
@@ -362,7 +369,7 @@ fn run_follows_the_given_conditions() {
         .map(|event| (event.at, event.kind))
         .collect();
     let arrival = Duration::from_millis(1_050);
-    assert_eq!(fetched, [(arrival, EventKind::BlockFetched(Block(1)))]);
+    assert_eq!(fetched, [(arrival, EventKind::BlockFetched(numbered(1)))]);
     assert_eq!(report.restarts[0].at, Duration::from_secs(20));
     assert_eq!(report.restarts[0].saved_blocks, 1);
 }
