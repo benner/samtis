@@ -1,7 +1,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
-use samtis_core::{Action, BLOCK_SIZE, Block, Event, EventKind, ImageId, Input};
+use samtis_core::{
+    Action, BLOCK_SIZE, Block, Event, EventKind, ImageId, Input, LONGEST_CONNECT_PAUSE,
+};
 
 use crate::checker::Problem;
 
@@ -10,6 +12,19 @@ struct Save {
     synced: Duration,
     reported_blocks: Option<u64>,
     added_blocks: Option<u64>,
+}
+
+struct LostLine {
+    since: Duration,
+    attempts: u32,
+    connect_at: Duration,
+}
+
+impl LostLine {
+    fn pause(&self) -> Duration {
+        let seconds = 2_u64.saturating_pow(self.attempts);
+        Duration::from_secs(seconds).min(LONGEST_CONNECT_PAUSE)
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -21,7 +36,8 @@ pub(crate) struct Line {
 #[derive(Default)]
 pub(crate) struct Telemetry {
     fastest: u64,
-    expected: Option<EventKind>,
+    expected: Vec<EventKind>,
+    lost_lines: BTreeMap<ImageId, LostLine>,
     requested: BTreeMap<Block, Duration>,
     in_background: BTreeSet<Block>,
     blocks_in_flight: u64,
@@ -48,7 +64,7 @@ impl Telemetry {
     }
 
     pub(crate) fn input(&mut self, now: Duration, input: Input) {
-        self.expected = match input {
+        let expected = match input {
             Input::ReadArrived {
                 image,
                 read,
@@ -61,7 +77,7 @@ impl Telemetry {
                 length,
             }),
             Input::BlockFetched(block) => {
-                self.round_trip = now - self.requested[&block];
+                self.round_trip = now - self.requested.remove(&block).unwrap_or(now);
                 Some(EventKind::BlockFetched(block))
             }
             Input::BlockWritten(block) => {
@@ -82,12 +98,46 @@ impl Telemetry {
                         map: now - save.synced,
                     })
             }
+            Input::LineLost(image) => Some(self.line_lost(now, image)),
+            Input::LineReady(image) => {
+                if self.requested.is_empty() {
+                    self.shortest_round_trip = None;
+                }
+                let restored = self.lost_lines.remove(&image);
+                restored.map(|lost_line| EventKind::LineRestored {
+                    image,
+                    lost_for: now - lost_line.since,
+                    attempts: lost_line.attempts,
+                })
+            }
             Input::StartBackground => {
                 self.background_started = true;
                 None
             }
             Input::Woke => None,
         };
+        self.expected = expected.into_iter().collect();
+    }
+
+    fn line_lost(&mut self, now: Duration, image: ImageId) -> EventKind {
+        if let Some(lost_line) = self.lost_lines.get_mut(&image) {
+            let pause = lost_line.pause();
+            lost_line.connect_at = now + pause;
+            return EventKind::ConnectFailed { image, pause };
+        }
+        let lost_line = LostLine {
+            since: now,
+            attempts: 0,
+            connect_at: now + Duration::from_secs(1),
+        };
+        self.lost_lines.insert(image, lost_line);
+        let is_lost = |block: &Block, _: &mut Duration| block.image == image;
+        let mut blocks = 0;
+        for (block, _) in self.requested.extract_if(.., is_lost) {
+            blocks += 1;
+            self.blocks_in_flight -= u64::from(self.in_background.remove(&block));
+        }
+        EventKind::LineLost { image, blocks }
     }
 
     pub(crate) fn action(&mut self, now: Duration, action: &Action) {
@@ -116,6 +166,17 @@ impl Telemetry {
                     save.added_blocks = Some(blocks.len() as u64);
                 }
             }
+            Action::Connect(image) => {
+                if let Some(lost_line) = self.lost_lines.get_mut(image)
+                    && lost_line.connect_at == now
+                {
+                    lost_line.attempts += 1;
+                    self.expected.push(EventKind::ConnectStarted {
+                        image: *image,
+                        attempt: lost_line.attempts,
+                    });
+                }
+            }
             Action::Write(_) | Action::Answer(_) | Action::WakeAt(_) => {}
         }
     }
@@ -125,7 +186,16 @@ impl Telemetry {
             EventKind::ReadArrived { .. }
             | EventKind::BlockFetched(_)
             | EventKind::BlockWritten(_)
-            | EventKind::SaveFinished { .. } => self.expected.take() == Some(event.kind),
+            | EventKind::LineLost { .. }
+            | EventKind::ConnectStarted { .. }
+            | EventKind::ConnectFailed { .. }
+            | EventKind::LineRestored { .. }
+            | EventKind::SaveFinished { .. } => {
+                let found = self.expected.iter().position(|&kind| kind == event.kind);
+                found
+                    .map(|position| self.expected.remove(position))
+                    .is_some()
+            }
             EventKind::BackgroundRequested {
                 count,
                 blocks_in_flight,
@@ -166,8 +236,8 @@ impl Telemetry {
     }
 
     pub(crate) fn step_finished(&self, line: Line) -> Result<(), Problem> {
-        if let Some(expected) = self.expected {
-            return Err(Problem::EventMissing(expected));
+        if let Some(expected) = self.expected.first() {
+            return Err(Problem::EventMissing(*expected));
         }
         let must_be_held = self.background_started && line.read_waits && line.blocks_are_missing;
         if must_be_held && self.held_since.is_none() {

@@ -1,0 +1,309 @@
+use std::collections::BTreeMap;
+use std::time::Duration;
+
+use samtis_core::{
+    Action, BLOCK_SIZE, Block, Core, Event, EventKind, ImageId, Input, ReadId, Step,
+};
+use samtis_simulator::{Conditions, Crash, Cut, PlannedRead, Problem, Program, Report, run_in};
+
+const DISK_C: ImageId = ImageId(0);
+const DISK_D: ImageId = ImageId(1);
+const BLOCK_COUNT: u64 = 100;
+
+fn milliseconds(count: u64) -> Duration {
+    Duration::from_millis(count)
+}
+
+fn conditions(cuts: &[(u64, u64)]) -> Conditions {
+    let cuts = cuts.iter().map(|&(at, lasts)| Cut {
+        at: milliseconds(at),
+        image: DISK_C,
+        lasts: milliseconds(lasts),
+    });
+    Conditions {
+        image_sizes: vec![BLOCK_COUNT * BLOCK_SIZE; 2],
+        delay: milliseconds(40),
+        longest_extra_delay: Duration::ZERO,
+        bytes_per_second: 3_000_000,
+        slower_line: None,
+        disk_bytes_per_second: 100_000_000,
+        in_background: true,
+        reads: Vec::new(),
+        crashes: Vec::new(),
+        cuts: cuts.collect(),
+    }
+}
+
+fn read(at: u64, image: ImageId, number: u64) -> PlannedRead {
+    PlannedRead {
+        at: milliseconds(at),
+        image,
+        offset: number * BLOCK_SIZE,
+        length: BLOCK_SIZE,
+    }
+}
+
+fn kinds(report: &Report) -> impl Iterator<Item = EventKind> {
+    report.events.iter().map(|event| event.kind)
+}
+
+struct Damaged<Damage> {
+    core: Core,
+    damage: Damage,
+}
+
+impl<Damage: FnMut(Input, &mut Step)> Program for Damaged<Damage> {
+    fn start(&mut self, image_sizes: &[u64], saved: Vec<Block>) {
+        self.core.start(image_sizes, saved);
+    }
+
+    fn handle(&mut self, now: Duration, input: Input) -> Step {
+        let mut step = self.core.handle(now, input);
+        (self.damage)(input, &mut step);
+        step
+    }
+}
+
+fn problem_with(damage: impl FnMut(Input, &mut Step)) -> Problem {
+    let core = Core::new(&[]);
+    let mut program = Damaged { core, damage };
+    let result = run_in(&conditions(&[(500, 5_000)]), 1, &mut program);
+    result.unwrap_err().problem
+}
+
+#[test]
+fn every_block_arrives_once_although_the_line_is_cut_twice() {
+    let cuts = [(500, 5_000), (9_000, 0)];
+    let report = run_in(&conditions(&cuts), 1, &mut Core::new(&[])).unwrap();
+
+    let mut arrived = BTreeMap::new();
+    for kind in kinds(&report) {
+        if let EventKind::BlockFetched(block) = kind {
+            *arrived.entry(block).or_insert(0) += 1;
+        }
+    }
+    let lost_blocks: Vec<u64> = kinds(&report)
+        .filter_map(|kind| match kind {
+            EventKind::LineLost { blocks, .. } => Some(blocks),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(arrived.len() as u64, 2 * BLOCK_COUNT);
+    assert!(arrived.values().all(|&count| count == 1));
+    assert!(lost_blocks.iter().all(|&blocks| blocks > 0));
+    assert_eq!(lost_blocks.len(), 2);
+}
+
+#[test]
+fn read_waits_for_the_line_and_goes_first_when_it_is_back() {
+    let conditions = Conditions {
+        reads: vec![read(1_000, DISK_C, 90), read(1_000, DISK_D, 90)],
+        ..conditions(&[(500, 5_000)])
+    };
+    let report = run_in(&conditions, 1, &mut Core::new(&[])).unwrap();
+
+    let waited = |wanted| {
+        kinds(&report).find_map(|kind| match kind {
+            EventKind::ReadAnswered { image, waited, .. } if image == wanted => Some(waited.line),
+            _ => None,
+        })
+    };
+    assert!(waited(DISK_D).unwrap() < milliseconds(1_040));
+    let connected = milliseconds(500 + 1_000 + 2_000 + 4_000 + 3 * 40);
+    let longest = connected - milliseconds(1_000) + milliseconds(1_040);
+    assert!(waited(DISK_C).unwrap() < longest);
+}
+
+#[test]
+fn cut_while_connecting_is_a_failed_try() {
+    let report = run_in(&conditions(&[(500, 0), (1_520, 0)]), 1, &mut Core::new(&[])).unwrap();
+
+    let (image, pause) = (DISK_C, milliseconds(2_000));
+    let failed = EventKind::ConnectFailed { image, pause };
+    let restored = EventKind::LineRestored {
+        image,
+        lost_for: milliseconds(1_020 + 2_000 + 40),
+        attempts: 2,
+    };
+    assert_eq!(kinds(&report).filter(|&kind| kind == failed).count(), 1);
+    assert_eq!(kinds(&report).filter(|&kind| kind == restored).count(), 1);
+}
+
+#[test]
+fn line_is_still_lost_after_a_restart() {
+    let conditions = Conditions {
+        crashes: vec![(milliseconds(2_000), Crash::Kill)],
+        ..conditions(&[(500, 10_000)])
+    };
+    let report = run_in(&conditions, 1, &mut Core::new(&[])).unwrap();
+
+    let is_lost = |kind: &EventKind| matches!(kind, EventKind::LineLost { .. });
+    let is_restored = |kind: &EventKind| matches!(kind, EventKind::LineRestored { .. });
+    assert_eq!(kinds(&report).filter(is_lost).count(), 2);
+    assert_eq!(kinds(&report).filter(is_restored).count(), 1);
+}
+
+#[test]
+fn request_on_a_lost_line_is_found() {
+    let first = Block {
+        image: DISK_C,
+        number: 90,
+    };
+    for request in [
+        Action::Fetch(first),
+        Action::FetchInBackground { first, count: 1 },
+    ] {
+        let problem = problem_with(|input, step| {
+            if matches!(input, Input::LineLost(_)) {
+                step.actions.push(request.clone());
+            }
+        });
+        assert_eq!(problem, Problem::FetchedWithoutLine(first));
+    }
+}
+
+#[test]
+fn shared_block_that_nobody_else_wants_is_found() {
+    let conditions = Conditions {
+        reads: vec![read(600, DISK_C, 90)],
+        ..conditions(&[(500, 5_000)])
+    };
+    let shared = EventKind::FetchShared {
+        block: Block {
+            image: DISK_C,
+            number: 90,
+        },
+        read: ReadId(0),
+    };
+    let core = Core::new(&[]);
+    let damage = |input, step: &mut Step| {
+        if matches!(input, Input::ReadArrived { .. }) {
+            let at = step.events[0].at;
+            step.events.push(Event { at, kind: shared });
+        }
+    };
+    let failure = run_in(&conditions, 1, &mut Damaged { core, damage }).unwrap_err();
+
+    assert_eq!(failure.problem, Problem::WrongEvent(shared));
+}
+
+#[test]
+fn second_connect_is_found() {
+    let problem = problem_with(|_, step| {
+        if step.actions.contains(&Action::Connect(DISK_C)) {
+            step.actions.push(Action::Connect(DISK_C));
+        }
+    });
+    assert_eq!(problem, Problem::UnexpectedConnect(DISK_C));
+}
+
+#[test]
+fn connect_without_a_pause_is_found() {
+    let started = EventKind::ConnectStarted {
+        image: DISK_C,
+        attempt: 1,
+    };
+    let problem = problem_with(|input, step| {
+        if matches!(input, Input::LineLost(_)) {
+            step.actions.push(Action::Connect(DISK_C));
+            let at = step.events[0].at;
+            step.events.push(Event { at, kind: started });
+        }
+    });
+    assert_eq!(problem, Problem::WrongEvent(started));
+}
+
+#[test]
+fn core_that_never_connects_again_is_found() {
+    let problem = problem_with(|_, step| {
+        step.actions
+            .retain(|action| !matches!(action, Action::Connect(_)));
+        step.events
+            .retain(|event| !matches!(event.kind, EventKind::ConnectStarted { .. }));
+    });
+    assert_eq!(problem, Problem::NeverConnected(DISK_C));
+}
+
+#[test]
+fn request_that_is_not_reported_before_a_cut_is_found() {
+    let conditions = Conditions {
+        in_background: false,
+        reads: vec![read(490, DISK_C, 90)],
+        ..conditions(&[(500, 5_000)])
+    };
+    let core = Core::new(&[]);
+    let damage = |_, step: &mut Step| {
+        step.events
+            .retain(|event| !matches!(event.kind, EventKind::FetchRequested { .. }));
+    };
+    let failure = run_in(&conditions, 1, &mut Damaged { core, damage }).unwrap_err();
+
+    let hidden = Block {
+        image: DISK_C,
+        number: 90,
+    };
+    assert_eq!(failure.at, milliseconds(500));
+    assert_eq!(failure.problem, Problem::FetchNotReported(hidden));
+}
+
+#[test]
+fn wrong_and_missing_events_about_the_line_are_found() {
+    let changes: [fn(&mut EventKind) -> bool; 5] = [
+        |kind| match kind {
+            EventKind::LineLost { blocks, .. } => {
+                *blocks += 1;
+                true
+            }
+            _ => false,
+        },
+        |kind| match kind {
+            EventKind::ConnectStarted { attempt, .. } => {
+                *attempt += 1;
+                true
+            }
+            _ => false,
+        },
+        |kind| match kind {
+            EventKind::ConnectFailed { pause, .. } => {
+                *pause *= 2;
+                true
+            }
+            _ => false,
+        },
+        |kind| match kind {
+            EventKind::LineRestored { lost_for, .. } => {
+                *lost_for *= 2;
+                true
+            }
+            _ => false,
+        },
+        |kind| match kind {
+            EventKind::LineRestored { attempts, .. } => {
+                *attempts += 1;
+                true
+            }
+            _ => false,
+        },
+    ];
+    for change in changes {
+        let mut changed = None;
+        let wrong = problem_with(|_, step| {
+            for event in &mut step.events {
+                if changed.is_none() && change(&mut event.kind) {
+                    changed = Some(event.kind);
+                }
+            }
+        });
+        assert_eq!(wrong, Problem::WrongEvent(changed.unwrap()));
+
+        let mut missing = None;
+        let hidden = problem_with(|_, step| {
+            step.events.retain(|event| {
+                let is_hidden = change(&mut event.kind.clone());
+                missing = missing.or(is_hidden.then_some(event.kind));
+                !is_hidden
+            });
+        });
+        assert_eq!(hidden, Problem::EventMissing(missing.unwrap()));
+    }
+}

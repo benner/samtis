@@ -8,7 +8,7 @@ mod simulation;
 mod telemetry;
 
 pub use checker::Problem;
-pub use conditions::{Conditions, PlannedRead};
+pub use conditions::{Conditions, Cut, PlannedRead};
 pub use disk::{Crash, Interrupted};
 pub use program::Program;
 pub use simulation::{Failure, Report, Restart, run, run_in, run_with};
