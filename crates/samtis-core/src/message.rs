@@ -15,14 +15,20 @@ pub enum Input {
         length: u64,
     },
     BlockFetched(Block),
-    BlockSaved(Block),
+    BlockWritten(Block),
+    DataSynced,
+    AddedToMap,
+    Woke,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Action {
     Fetch(Block),
-    Save(Block),
+    Write(Block),
     Answer(ReadId),
+    SyncData,
+    AddToMap(Vec<Block>),
+    WakeAt(Duration),
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -53,10 +59,18 @@ pub enum EventKind {
         read: ReadId,
     },
     BlockFetched(Block),
-    BlockSaved(Block),
+    BlockWritten(Block),
     ReadAnswered {
         read: ReadId,
         waited: Waited,
+    },
+    SaveStarted {
+        blocks: u64,
+    },
+    SaveFinished {
+        blocks: u64,
+        sync: Duration,
+        map: Duration,
     },
 }
 
@@ -70,4 +84,10 @@ pub struct Event {
 pub struct Step {
     pub actions: Vec<Action>,
     pub events: Vec<Event>,
+}
+
+impl Step {
+    pub(crate) fn report(&mut self, now: Duration, kind: EventKind) {
+        self.events.push(Event { at: now, kind });
+    }
 }

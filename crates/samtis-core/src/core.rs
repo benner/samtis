@@ -5,12 +5,13 @@ use core::ops::Range;
 use core::time::Duration;
 
 use crate::block_set::BlockSet;
-use crate::{Action, BLOCK_SIZE, Block, Event, EventKind, Input, ReadId, Step, Waited};
+use crate::saver::Saver;
+use crate::{Action, BLOCK_SIZE, Block, EventKind, Input, ReadId, Step, Waited};
 
 #[derive(Debug, Eq, PartialEq)]
 enum Stage {
     Fetching,
-    Saving,
+    Writing,
 }
 
 struct PendingBlock {
@@ -20,7 +21,7 @@ struct PendingBlock {
 
 struct PendingRead {
     fetching: u64,
-    saving: u64,
+    writing: u64,
     counted_until: Duration,
     waited: Waited,
 }
@@ -42,15 +43,25 @@ pub struct Core {
     here: BlockSet,
     pending_blocks: BTreeMap<Block, PendingBlock>,
     pending_reads: BTreeMap<ReadId, PendingRead>,
+    saver: Saver,
 }
 
 impl Core {
     pub fn new(image_size: u64) -> Self {
+        Self::resume(image_size, [])
+    }
+
+    pub fn resume(image_size: u64, saved: impl IntoIterator<Item = Block>) -> Self {
+        let mut here = BlockSet::new(image_size.div_ceil(BLOCK_SIZE));
+        for block in saved {
+            here.insert(block);
+        }
         Self {
             image_size,
-            here: BlockSet::new(image_size.div_ceil(BLOCK_SIZE)),
+            here,
             pending_blocks: BTreeMap::new(),
             pending_reads: BTreeMap::new(),
+            saver: Saver::default(),
         }
     }
 
@@ -63,7 +74,10 @@ impl Core {
                 length,
             } => self.read_arrived(now, read, offset, length, &mut step),
             Input::BlockFetched(block) => self.block_fetched(now, block, &mut step),
-            Input::BlockSaved(block) => self.block_saved(now, block, &mut step),
+            Input::BlockWritten(block) => self.block_written(now, block, &mut step),
+            Input::DataSynced => self.saver.data_synced(now, &mut step),
+            Input::AddedToMap => self.saver.added_to_map(now, &mut step),
+            Input::Woke => self.saver.start_if_due(now, &mut step),
         }
         step
     }
@@ -76,8 +90,7 @@ impl Core {
         length: u64,
         step: &mut Step,
     ) {
-        report(
-            step,
+        step.report(
             now,
             EventKind::ReadArrived {
                 read,
@@ -87,7 +100,7 @@ impl Core {
         );
         let mut pending_read = PendingRead {
             fetching: 0,
-            saving: 0,
+            writing: 0,
             counted_until: now,
             waited: Waited::default(),
         };
@@ -99,9 +112,9 @@ impl Core {
                 pending_block.readers.push(read);
                 match pending_block.stage {
                     Stage::Fetching => pending_read.fetching += 1,
-                    Stage::Saving => pending_read.saving += 1,
+                    Stage::Writing => pending_read.writing += 1,
                 }
-                report(step, now, EventKind::FetchShared { block, read });
+                step.report(now, EventKind::FetchShared { block, read });
             } else {
                 self.pending_blocks.insert(
                     block,
@@ -112,7 +125,7 @@ impl Core {
                 );
                 pending_read.fetching += 1;
                 step.actions.push(Action::Fetch(block));
-                report(step, now, EventKind::FetchRequested { block, read });
+                step.report(now, EventKind::FetchRequested { block, read });
             }
         }
         let previous = self.pending_reads.insert(read, pending_read);
@@ -126,42 +139,43 @@ impl Core {
             .get_mut(&block)
             .expect("a fetched block was requested");
         assert_eq!(pending_block.stage, Stage::Fetching, "{block:?}");
-        pending_block.stage = Stage::Saving;
+        pending_block.stage = Stage::Writing;
         for read in &pending_block.readers {
             let pending_read = waiting(&mut self.pending_reads, *read);
             pending_read.count_time(now);
             pending_read.fetching -= 1;
-            pending_read.saving += 1;
+            pending_read.writing += 1;
         }
-        step.actions.push(Action::Save(block));
-        report(step, now, EventKind::BlockFetched(block));
+        step.actions.push(Action::Write(block));
+        step.report(now, EventKind::BlockFetched(block));
     }
 
-    fn block_saved(&mut self, now: Duration, block: Block, step: &mut Step) {
+    fn block_written(&mut self, now: Duration, block: Block, step: &mut Step) {
         let pending_block = self
             .pending_blocks
             .remove(&block)
-            .expect("a saved block was fetched");
-        assert_eq!(pending_block.stage, Stage::Saving, "{block:?}");
+            .expect("a written block was fetched");
+        assert_eq!(pending_block.stage, Stage::Writing, "{block:?}");
         self.here.insert(block);
-        report(step, now, EventKind::BlockSaved(block));
+        step.report(now, EventKind::BlockWritten(block));
         for read in pending_block.readers {
             let pending_read = waiting(&mut self.pending_reads, read);
             pending_read.count_time(now);
-            pending_read.saving -= 1;
+            pending_read.writing -= 1;
             self.answer_if_ready(now, read, step);
         }
+        self.saver.block_written(now, block, step);
     }
 
     fn answer_if_ready(&mut self, now: Duration, read: ReadId, step: &mut Step) {
         let pending_read = waiting(&mut self.pending_reads, read);
-        if pending_read.fetching + pending_read.saving > 0 {
+        if pending_read.fetching + pending_read.writing > 0 {
             return;
         }
         let waited = pending_read.waited;
         self.pending_reads.remove(&read);
         step.actions.push(Action::Answer(read));
-        report(step, now, EventKind::ReadAnswered { read, waited });
+        step.report(now, EventKind::ReadAnswered { read, waited });
     }
 
     fn blocks_of(&self, offset: u64, length: u64) -> Range<u64> {
@@ -176,8 +190,4 @@ impl Core {
 
 fn waiting(reads: &mut BTreeMap<ReadId, PendingRead>, read: ReadId) -> &mut PendingRead {
     reads.get_mut(&read).expect("the read is waiting")
-}
-
-fn report(step: &mut Step, now: Duration, kind: EventKind) {
-    step.events.push(Event { at: now, kind });
 }

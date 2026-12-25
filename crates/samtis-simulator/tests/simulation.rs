@@ -58,7 +58,7 @@ fn failure_names_the_seed_and_the_time() {
 #[test]
 fn second_fetch_of_a_block_is_found() {
     let problem = problem_with(|_, step| {
-        if let Some(Action::Fetch(block)) = step.actions.first().copied() {
+        if let Some(Action::Fetch(block)) = step.actions.first().cloned() {
             step.actions.push(Action::Fetch(block));
         }
     });
@@ -89,8 +89,9 @@ fn answer_before_the_data_is_here_is_found() {
 #[test]
 fn second_answer_is_found() {
     let problem = problem_with(|_, step| {
-        if let Some(Action::Answer(read)) = step.actions.last().copied() {
-            step.actions.push(Action::Answer(read));
+        let answer = |action: &&Action| matches!(action, Action::Answer(_));
+        if let Some(answer) = step.actions.iter().find(answer).cloned() {
+            step.actions.push(answer);
         }
     });
 

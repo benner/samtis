@@ -1,0 +1,74 @@
+use alloc::vec::Vec;
+use core::mem;
+use core::time::Duration;
+
+use crate::{Action, BLOCK_SIZE, Block, EventKind, SAVE_INTERVAL, SAVE_SIZE, Step};
+
+struct Save {
+    blocks: Vec<Block>,
+    started: Duration,
+    synced: Option<Duration>,
+}
+
+#[derive(Default)]
+pub(crate) struct Saver {
+    waiting: Vec<Block>,
+    waiting_since: Duration,
+    running: Option<Save>,
+}
+
+impl Saver {
+    pub(crate) fn block_written(&mut self, now: Duration, block: Block, step: &mut Step) {
+        if self.waiting.is_empty() {
+            self.waiting_since = now;
+            step.actions.push(Action::WakeAt(now + SAVE_INTERVAL));
+        }
+        self.waiting.push(block);
+        self.start_if_due(now, step);
+    }
+
+    pub(crate) fn start_if_due(&mut self, now: Duration, step: &mut Step) {
+        let full = self.waiting.len() as u64 * BLOCK_SIZE >= SAVE_SIZE;
+        let old = now - self.waiting_since >= SAVE_INTERVAL;
+        if self.running.is_some() || self.waiting.is_empty() || !(full || old) {
+            return;
+        }
+        let blocks = mem::take(&mut self.waiting);
+        step.report(
+            now,
+            EventKind::SaveStarted {
+                blocks: blocks.len() as u64,
+            },
+        );
+        step.actions.push(Action::SyncData);
+        self.running = Some(Save {
+            blocks,
+            started: now,
+            synced: None,
+        });
+    }
+
+    pub(crate) fn data_synced(&mut self, now: Duration, step: &mut Step) {
+        let save = self.running.as_mut().expect("a sync is running");
+        assert!(save.synced.is_none(), "the data is already synced");
+        save.synced = Some(now);
+        step.actions.push(Action::AddToMap(save.blocks.clone()));
+    }
+
+    pub(crate) fn added_to_map(&mut self, now: Duration, step: &mut Step) {
+        let save = self
+            .running
+            .take()
+            .expect("blocks are being added to the map");
+        let synced = save.synced.expect("the data is synced before the map");
+        step.report(
+            now,
+            EventKind::SaveFinished {
+                blocks: save.blocks.len() as u64,
+                sync: synced - save.started,
+                map: now - synced,
+            },
+        );
+        self.start_if_due(now, step);
+    }
+}
