@@ -1,7 +1,7 @@
 use core::ops::Range;
 use core::time::Duration;
 
-use crate::{BACKGROUND_WINDOW, BLOCK_SIZE, EventKind, Step};
+use crate::{BACKGROUND_WINDOW, BLOCK_SIZE, EventKind, ROUND_TRIP_INTERVAL, Step};
 
 const SMALLEST_WINDOW_BLOCKS: u64 = 256 * 1024 / BLOCK_SIZE;
 const LARGEST_PIECE_BLOCKS: u64 = 1024 * 1024 / BLOCK_SIZE;
@@ -13,6 +13,8 @@ pub(crate) struct Background {
     held_since: Option<Duration>,
     average_bytes_per_second: Option<u64>,
     shortest_round_trip: Option<Duration>,
+    round_trip_is_old: bool,
+    round_trip_since: Duration,
     measured_until: Duration,
     measured_time: Duration,
     measured_bytes: u64,
@@ -39,6 +41,14 @@ impl Background {
         block_count: u64,
         is_missing: impl Fn(u64) -> bool,
     ) -> Option<Range<u64>> {
+        if now - self.round_trip_since >= ROUND_TRIP_INTERVAL && self.shortest_round_trip.is_some()
+        {
+            if self.blocks_in_flight > 0 {
+                return None;
+            }
+            self.round_trip_is_old = true;
+            self.round_trip_since = now;
+        }
         let window = self.window_blocks();
         let largest = (window / 4).min(LARGEST_PIECE_BLOCKS);
         if self.blocks_in_flight + largest > window {
@@ -67,10 +77,14 @@ impl Background {
         step: &mut Step,
     ) {
         let shortest = now - requested;
-        if self
+        if self.shortest_round_trip.is_none() {
+            self.round_trip_since = now;
+        }
+        let is_shorter = self
             .shortest_round_trip
-            .is_none_or(|previous| shortest < previous)
-        {
+            .is_none_or(|previous| shortest < previous);
+        if is_shorter || self.round_trip_is_old {
+            self.round_trip_is_old = false;
             self.shortest_round_trip = Some(shortest);
             step.report(now, EventKind::RoundTripMeasured { shortest });
         }
@@ -82,6 +96,10 @@ impl Background {
 
     pub(crate) fn measure(&mut self, now: Duration, bytes: u64, step: &mut Step) {
         if self.blocks_in_flight == 0 {
+            return;
+        }
+        if self.round_trip_is_old {
+            self.measured_until = now;
             return;
         }
         self.measured_time += now - self.measured_until;
@@ -113,6 +131,7 @@ impl Background {
     pub(crate) fn forget_measurements(&mut self, now: Duration) {
         self.average_bytes_per_second = None;
         self.shortest_round_trip = None;
+        self.round_trip_is_old = false;
         self.measured_until = now;
         self.measured_time = Duration::ZERO;
         self.measured_bytes = 0;
