@@ -42,13 +42,13 @@ impl LostLine {
             attempts_before: trust.attempts_before(now),
             connect_at: None,
         };
-        lost_line.pause(now, step);
+        lost_line.schedule_next_attempt(now, step);
         lost_line
     }
 
     pub(crate) fn connect_failed(&mut self, now: Duration, step: &mut Step) {
         assert!(self.connect_at.is_none(), "nobody asked to connect");
-        let (image, pause) = (self.image, self.pause(now, step));
+        let (image, pause) = (self.image, self.schedule_next_attempt(now, step));
         step.report(now, EventKind::ConnectFailed { image, pause });
     }
 
@@ -78,7 +78,7 @@ impl LostLine {
         }
     }
 
-    fn pause(&mut self, now: Duration, step: &mut Step) -> Duration {
+    fn schedule_next_attempt(&mut self, now: Duration, step: &mut Step) -> Duration {
         let attempts = self.attempts_before + self.attempts;
         let doubled = FIRST_CONNECT_PAUSE * (1 << attempts.min(MOST_DOUBLINGS));
         let pause = doubled.min(LONGEST_CONNECT_PAUSE);

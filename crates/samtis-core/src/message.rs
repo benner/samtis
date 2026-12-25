@@ -74,7 +74,7 @@ pub enum EventKind {
     BackgroundRequested {
         first: Block,
         count: u64,
-        blocks_in_flight: u64,
+        blocks_not_written: u64,
     },
     BackgroundHeld,
     BackgroundReleased {

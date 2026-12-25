@@ -1,7 +1,9 @@
 use core::ops::Range;
 use core::time::Duration;
 
-use crate::{BACKGROUND_WINDOW, BLOCK_SIZE, EventKind, ROUND_TRIP_INTERVAL, Step};
+use crate::{
+    BACKGROUND_QUEUE_TIME, BLOCK_SIZE, EventKind, ROUND_TRIP_INTERVAL, SPEED_INTERVAL, Step,
+};
 
 const SMALLEST_WINDOW_BLOCKS: u64 = 256 * 1024 / BLOCK_SIZE;
 const LARGEST_PIECE_BLOCKS: u64 = 1024 * 1024 / BLOCK_SIZE;
@@ -9,7 +11,7 @@ const MICROSECONDS_PER_SECOND: u64 = 1_000_000;
 
 #[derive(Default)]
 pub(crate) struct Background {
-    blocks_in_flight: u64,
+    blocks_not_written: u64,
     held_since: Option<Duration>,
     average_bytes_per_second: Option<u64>,
     shortest_round_trip: Option<Duration>,
@@ -43,7 +45,7 @@ impl Background {
     ) -> Option<Range<u64>> {
         if now - self.round_trip_since >= ROUND_TRIP_INTERVAL && self.shortest_round_trip.is_some()
         {
-            if self.blocks_in_flight > 0 {
+            if self.blocks_not_written > 0 {
                 return None;
             }
             self.round_trip_is_old = true;
@@ -51,7 +53,7 @@ impl Background {
         }
         let window = self.window_blocks();
         let largest = (window / 4).min(LARGEST_PIECE_BLOCKS);
-        if self.blocks_in_flight + largest > window {
+        if self.blocks_not_written + largest > window {
             return None;
         }
         let first = (*next..block_count).find(|&block| is_missing(block));
@@ -63,10 +65,10 @@ impl Background {
         if piece.is_empty() {
             return None;
         }
-        if self.blocks_in_flight == 0 {
+        if self.blocks_not_written == 0 {
             self.measured_until = now;
         }
-        self.blocks_in_flight += piece.end - piece.start;
+        self.blocks_not_written += piece.end - piece.start;
         Some(piece)
     }
 
@@ -90,12 +92,12 @@ impl Background {
         }
     }
 
-    pub(crate) fn blocks_in_flight(&self) -> u64 {
-        self.blocks_in_flight
+    pub(crate) fn blocks_not_written(&self) -> u64 {
+        self.blocks_not_written
     }
 
     pub(crate) fn measure(&mut self, now: Duration, bytes: u64, step: &mut Step) {
-        if self.blocks_in_flight == 0 {
+        if self.blocks_not_written == 0 {
             return;
         }
         if self.round_trip_is_old {
@@ -105,7 +107,7 @@ impl Background {
         self.measured_time += now - self.measured_until;
         self.measured_until = now;
         self.measured_bytes += bytes;
-        if self.measured_time < BACKGROUND_WINDOW {
+        if self.measured_time < SPEED_INTERVAL {
             return;
         }
         let microseconds = self.measured_time.as_micros() as u64;
@@ -125,7 +127,7 @@ impl Background {
     }
 
     pub(crate) fn make_room(&mut self, blocks: u64) {
-        self.blocks_in_flight -= blocks;
+        self.blocks_not_written -= blocks;
     }
 
     pub(crate) fn forget_measurements(&mut self, now: Duration) {
@@ -138,7 +140,7 @@ impl Background {
     }
 
     fn window_blocks(&self) -> u64 {
-        let window = BACKGROUND_WINDOW + self.shortest_round_trip.unwrap_or_default();
+        let window = BACKGROUND_QUEUE_TIME + self.shortest_round_trip.unwrap_or_default();
         let microseconds = window.as_micros() as u64;
         let bytes = self.average_bytes_per_second.unwrap_or_default() * microseconds
             / MICROSECONDS_PER_SECOND;

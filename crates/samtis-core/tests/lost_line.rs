@@ -260,8 +260,8 @@ fn line_that_lasted_a_minute_without_data_is_tried_again_soon() {
 fn largest_request(steps: &[Step]) -> u64 {
     let requests = steps.iter().flat_map(kinds).filter_map(|kind| match kind {
         EventKind::BackgroundRequested {
-            blocks_in_flight, ..
-        } => Some(blocks_in_flight),
+            blocks_not_written, ..
+        } => Some(blocks_not_written),
         _ => None,
     });
     requests.max().unwrap()

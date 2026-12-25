@@ -102,10 +102,10 @@ fn background_starts_small_and_in_order() {
 
     assert_eq!(pieces(&started), [(0, 1), (1, 1), (2, 1), (3, 1)]);
     assert_eq!(started_again, Step::default());
-    let requested = [1, 2, 3, 4].map(|blocks_in_flight| EventKind::BackgroundRequested {
-        first: numbered(blocks_in_flight - 1),
+    let requested = [1, 2, 3, 4].map(|blocks_not_written| EventKind::BackgroundRequested {
+        first: numbered(blocks_not_written - 1),
         count: 1,
-        blocks_in_flight,
+        blocks_not_written,
     });
     assert_eq!(kinds(started), requested);
 }

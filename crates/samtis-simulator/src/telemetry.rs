@@ -30,12 +30,12 @@ impl LostLine {
 }
 
 #[derive(Clone, Copy)]
-pub(crate) struct Line {
+pub(crate) struct BackgroundState {
     pub(crate) read_waits: bool,
     pub(crate) blocks_are_missing: bool,
 }
 
-impl Line {
+impl BackgroundState {
     fn must_wait(self) -> bool {
         self.read_waits && self.blocks_are_missing
     }
@@ -50,7 +50,7 @@ pub(crate) struct Telemetry {
     requested: BTreeMap<Block, Duration>,
     not_written: BTreeSet<Block>,
     in_background: BTreeSet<Block>,
-    blocks_in_flight: u64,
+    blocks_not_written: u64,
     round_trip: Duration,
     shortest_round_trip: Option<Duration>,
     round_trip_since: Duration,
@@ -174,7 +174,7 @@ impl Telemetry {
 
     fn background_block_gone(&mut self, block: Block) {
         let gone = u64::from(self.in_background.remove(&block));
-        self.blocks_in_flight = self.blocks_in_flight.saturating_sub(gone);
+        self.blocks_not_written = self.blocks_not_written.saturating_sub(gone);
     }
 
     pub(crate) fn action(&mut self, now: Duration, action: &Action) {
@@ -220,7 +220,12 @@ impl Telemetry {
         }
     }
 
-    pub(crate) fn event(&mut self, now: Duration, event: Event, line: Line) -> Result<(), Problem> {
+    pub(crate) fn event(
+        &mut self,
+        now: Duration,
+        event: Event,
+        background_state: BackgroundState,
+    ) -> Result<(), Problem> {
         let is_true = match event.kind {
             EventKind::ReadArrived { .. }
             | EventKind::BlockFetched(_)
@@ -238,19 +243,19 @@ impl Telemetry {
             }
             EventKind::BackgroundRequested {
                 count,
-                blocks_in_flight,
+                blocks_not_written,
                 ..
             } => {
-                self.blocks_in_flight += count;
-                blocks_in_flight == self.blocks_in_flight
+                self.blocks_not_written += count;
+                blocks_not_written == self.blocks_not_written
             }
             EventKind::BackgroundHeld => {
                 let is_new = self.held_since.replace(now).is_none();
-                is_new && line.must_wait()
+                is_new && background_state.must_wait()
             }
             EventKind::BackgroundReleased { held } => {
                 let real = self.held_since.take().map(|since| now - since);
-                real == Some(held) && !line.must_wait()
+                real == Some(held) && !background_state.must_wait()
             }
             EventKind::RoundTripMeasured { shortest } => {
                 let previous = self.shortest_round_trip.replace(shortest);
@@ -280,11 +285,11 @@ impl Telemetry {
         }
     }
 
-    pub(crate) fn step_finished(&self, line: Line) -> Result<(), Problem> {
+    pub(crate) fn step_finished(&self, background_state: BackgroundState) -> Result<(), Problem> {
         if let Some(expected) = self.expected.first() {
             return Err(Problem::EventMissing(*expected));
         }
-        let must_be_held = self.background_started && line.must_wait();
+        let must_be_held = self.background_started && background_state.must_wait();
         if must_be_held && self.held_since.is_none() {
             return Err(Problem::EventMissing(EventKind::BackgroundHeld));
         }
@@ -294,7 +299,7 @@ impl Telemetry {
                 return Err(Problem::WrongSaveSize(*image));
             }
         }
-        if self.held_since.is_some() && !line.must_wait() {
+        if self.held_since.is_some() && !background_state.must_wait() {
             return Err(Problem::HeldTooLong);
         }
         Ok(())

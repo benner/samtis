@@ -3,12 +3,12 @@ use std::ops::Range;
 use std::time::Duration;
 
 use samtis_core::{
-    BACKGROUND_WINDOW, BLOCK_SIZE, Block, Event, EventKind, ImageId, ReadId, Waited,
+    BACKGROUND_QUEUE_TIME, BLOCK_SIZE, Block, Event, EventKind, ImageId, ReadId, Waited,
 };
 
 use crate::conditions::Conditions;
 use crate::image::Image;
-use crate::telemetry::Line;
+use crate::telemetry::BackgroundState;
 
 const SMALLEST_BACKGROUND_LIMIT: u64 = 256 * 1024;
 
@@ -87,7 +87,7 @@ pub(crate) struct Checker {
 
 impl Checker {
     pub(crate) fn new(conditions: &Conditions) -> Self {
-        let window = (BACKGROUND_WINDOW + conditions.longest_round_trip()).as_micros() as u64;
+        let window = (BACKGROUND_QUEUE_TIME + conditions.longest_round_trip()).as_micros() as u64;
         let window_bytes = conditions.fastest_measured_speed() * window / 1_000_000;
         let images = conditions.image_sizes.iter().map(|size| Progress {
             block_count: size.div_ceil(BLOCK_SIZE),
@@ -160,8 +160,8 @@ impl Checker {
         Ok(())
     }
 
-    pub(crate) fn line(&mut self) -> Line {
-        Line {
+    pub(crate) fn background_state(&mut self) -> BackgroundState {
+        BackgroundState {
             read_waits: self.a_read_waits_for_the_line(),
             blocks_are_missing: self.first_missing().is_some(),
         }

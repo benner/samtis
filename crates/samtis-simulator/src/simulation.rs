@@ -348,14 +348,14 @@ impl World {
                 }
             }
         }
-        let line = self.checker.line();
+        let background_state = self.checker.background_state();
         for event in step.events {
             self.checker.event(event)?;
-            self.telemetry.event(self.now, event, line)?;
+            self.telemetry.event(self.now, event, background_state)?;
             self.report.events.push(event);
         }
         self.checker.step_finished()?;
-        self.telemetry.step_finished(line)
+        self.telemetry.step_finished(background_state)
     }
 
     fn run(mut self, seed: u64, program: &mut dyn Program) -> Result<Report, Failure> {

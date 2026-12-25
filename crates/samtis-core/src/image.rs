@@ -32,7 +32,7 @@ impl Image {
         self.size.div_ceil(BLOCK_SIZE)
     }
 
-    pub(crate) fn has_background_work(&mut self, is_pending: impl Fn(&Block) -> bool) -> bool {
+    pub(crate) fn find_background_work(&mut self, is_pending: impl Fn(&Block) -> bool) -> bool {
         while self.next_in_background < self.block_count() {
             let block = Block {
                 image: self.id,
