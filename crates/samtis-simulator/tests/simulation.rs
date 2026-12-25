@@ -2,7 +2,9 @@ use std::collections::BTreeSet;
 use std::sync::LazyLock;
 use std::time::Duration;
 
-use samtis_core::{Action, BLOCK_SIZE, Block, Core, EventKind, ImageId, Input, ReadId, Step};
+use samtis_core::{
+    Action, BLOCK_SIZE, Block, Core, Event, EventKind, ImageId, Input, ReadId, Step,
+};
 use samtis_simulator::{
     Conditions, Crash, Failure, PlannedRead, Problem, Program, Report, Restart, run, run_in,
     run_with,
@@ -365,6 +367,7 @@ fn run_follows_the_given_conditions() {
         image_sizes: vec![10 * BLOCK_SIZE],
         delay: Duration::from_millis(40),
         bytes_per_second: BLOCK_SIZE * 100,
+        disk_bytes_per_second: BLOCK_SIZE,
         in_background: false,
         reads: vec![PlannedRead {
             at: Duration::from_secs(1),
@@ -385,6 +388,9 @@ fn run_follows_the_given_conditions() {
         .collect();
     let arrival = Duration::from_millis(1_050);
     assert_eq!(fetched, [(arrival, EventKind::BlockFetched(numbered(1)))]);
+    let is_written = |event: &&Event| matches!(event.kind, EventKind::BlockWritten(_));
+    let written = report.events.iter().find(is_written).unwrap();
+    assert!(written.at >= arrival + Duration::from_secs(1));
     assert_eq!(report.restarts[0].at, Duration::from_secs(20));
     assert_eq!(report.restarts[0].saved_blocks, 1);
 }

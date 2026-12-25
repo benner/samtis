@@ -23,6 +23,7 @@ fn conditions_with(image_count: u64, reads: Vec<PlannedRead>) -> Conditions {
         image_sizes: vec![BLOCK_COUNT / image_count * BLOCK_SIZE; image_count as usize],
         delay: DELAY,
         bytes_per_second: BYTES_PER_SECOND,
+        disk_bytes_per_second: 100_000_000,
         in_background: true,
         reads,
         crashes: Vec::new(),
