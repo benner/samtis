@@ -59,12 +59,13 @@ fn waits_for_the_line(report: &Report) -> Vec<Duration> {
         .collect()
 }
 
-fn assert_waits_are_short(image_count: u64, disk_bytes_per_second: u64) {
+fn assert_waits_are_short(image_count: u64, disk_bytes_per_second: u64, delay: Duration) {
     let mut waits: Vec<Duration> = (0..10)
         .flat_map(|run| {
             let reads = scattered_reads_of(image_count, run);
             let conditions = Conditions {
                 disk_bytes_per_second,
+                delay,
                 ..conditions_with(image_count, reads)
             };
             waits_for_the_line(&run_in(&conditions, run, &mut Core::new(&[])).unwrap())
@@ -77,22 +78,51 @@ fn assert_waits_are_short(image_count: u64, disk_bytes_per_second: u64) {
     let longest = waits[count - 1];
     let measured = format!("{count} reads, {median:?}, {slowest_percent:?}, {longest:?}");
     assert!(count >= 500, "{measured}");
-    assert!(longest <= DELAY + Duration::from_secs(1), "{measured}");
+    assert!(longest <= delay + Duration::from_secs(1), "{measured}");
 }
 
 #[test]
 fn urgent_read_waits_at_most_one_round_trip_and_a_second() {
-    assert_waits_are_short(1, FAST_DISK);
+    assert_waits_are_short(1, FAST_DISK, DELAY);
 }
 
 #[test]
 fn urgent_read_waits_no_longer_with_two_images() {
-    assert_waits_are_short(2, FAST_DISK);
+    assert_waits_are_short(2, FAST_DISK, DELAY);
 }
 
 #[test]
 fn urgent_read_waits_no_longer_with_a_disk_slower_than_the_line() {
-    assert_waits_are_short(1, SLOW_DISK);
+    assert_waits_are_short(1, SLOW_DISK, DELAY);
+}
+
+#[test]
+fn urgent_read_waits_one_long_round_trip_and_a_second() {
+    assert_waits_are_short(1, FAST_DISK, Duration::from_millis(400));
+}
+
+#[test]
+fn background_gets_up_to_speed_on_a_line_with_a_long_delay() {
+    for milliseconds in [200, 400, 600] {
+        let conditions = Conditions {
+            delay: Duration::from_millis(milliseconds),
+            ..conditions(Vec::new())
+        };
+
+        let report = run_in(&conditions, 1, &mut Core::new(&[])).unwrap();
+
+        let arrivals: Vec<Duration> = report
+            .events
+            .iter()
+            .filter(|event| matches!(event.kind, EventKind::BlockFetched(_)))
+            .map(|event| event.at)
+            .collect();
+        let second_half = &arrivals[arrivals.len() / 2..];
+        let bytes = (second_half.len() as u64 - 1) * BLOCK_SIZE;
+        let passed = second_half[second_half.len() - 1] - second_half[0];
+        let used = bytes as f64 / BYTES_PER_SECOND as f64 / passed.as_secs_f64();
+        assert!(used > 0.9, "{milliseconds} ms: {used}");
+    }
 }
 
 #[test]
@@ -172,7 +202,7 @@ fn background_request_while_a_read_waits_is_found() {
 fn background_request_out_of_order_is_found() {
     let problem = problem_with(|step| step.actions.reverse());
 
-    assert_eq!(problem, Problem::BackgroundOutOfOrder(numbered(2)));
+    assert_eq!(problem, Problem::BackgroundOutOfOrder(numbered(3)));
 }
 
 #[test]
@@ -193,10 +223,10 @@ fn too_much_on_the_way_is_found() {
         step.actions = vec![Action::FetchInBackground { first, count }];
     });
 
-    let half_a_second_and_a_block = BYTES_PER_SECOND / 2 / BLOCK_SIZE + 1;
+    let largest_window = (BYTES_PER_SECOND * 540 / 1_000).div_ceil(BLOCK_SIZE) + 2;
     assert_eq!(
         problem,
-        Problem::TooMuchInBackground(numbered(half_a_second_and_a_block))
+        Problem::TooMuchInBackground(numbered(largest_window))
     );
 }
 
@@ -210,7 +240,7 @@ fn background_that_stops_early_is_found() {
         });
     });
 
-    assert_eq!(problem, Problem::NeverFetched(numbered(2)));
+    assert_eq!(problem, Problem::NeverFetched(numbered(1)));
 }
 
 #[test]

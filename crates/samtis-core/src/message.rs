@@ -77,6 +77,9 @@ pub enum EventKind {
     BackgroundReleased {
         held: Duration,
     },
+    RoundTripMeasured {
+        shortest: Duration,
+    },
     SpeedMeasured {
         bytes_per_second: u64,
     },

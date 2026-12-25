@@ -12,6 +12,7 @@ pub(crate) struct Background {
     in_flight: u64,
     held_since: Option<Duration>,
     bytes_per_second: Option<u64>,
+    shortest_round_trip: Option<Duration>,
     measured_until: Duration,
     measured_time: Duration,
     measured_bytes: u64,
@@ -39,7 +40,7 @@ impl Background {
         is_missing: impl Fn(u64) -> bool,
     ) -> Option<Range<u64>> {
         let window = self.window_blocks();
-        let largest = (window / 2).min(LARGEST_PIECE_BLOCKS);
+        let largest = (window / 4).min(LARGEST_PIECE_BLOCKS);
         if self.in_flight + largest > window {
             return None;
         }
@@ -57,6 +58,22 @@ impl Background {
         }
         self.in_flight += piece.end - piece.start;
         Some(piece)
+    }
+
+    pub(crate) fn round_trip_finished(
+        &mut self,
+        now: Duration,
+        requested: Duration,
+        step: &mut Step,
+    ) {
+        let shortest = now - requested;
+        if self
+            .shortest_round_trip
+            .is_none_or(|previous| shortest < previous)
+        {
+            self.shortest_round_trip = Some(shortest);
+            step.report(now, EventKind::RoundTripMeasured { shortest });
+        }
     }
 
     pub(crate) fn in_flight(&self) -> u64 {
@@ -89,9 +106,10 @@ impl Background {
     }
 
     fn window_blocks(&self) -> u64 {
-        let microseconds = BACKGROUND_WINDOW.as_micros() as u64;
+        let window = BACKGROUND_WINDOW + self.shortest_round_trip.unwrap_or_default();
+        let microseconds = window.as_micros() as u64;
         let bytes =
             self.bytes_per_second.unwrap_or_default() * microseconds / MICROSECONDS_PER_SECOND;
-        (bytes / BLOCK_SIZE).max(SMALLEST_WINDOW_BLOCKS)
+        bytes.div_ceil(BLOCK_SIZE).max(SMALLEST_WINDOW_BLOCKS)
     }
 }

@@ -16,6 +16,7 @@ enum Stage {
 struct PendingBlock {
     stage: Stage,
     in_background: bool,
+    requested: Duration,
     readers: Vec<ReadId>,
 }
 
@@ -137,6 +138,7 @@ impl Core {
                     PendingBlock {
                         stage: Stage::Fetching,
                         in_background: false,
+                        requested: now,
                         readers: vec![read],
                     },
                 );
@@ -181,6 +183,7 @@ impl Core {
                         PendingBlock {
                             stage: Stage::Fetching,
                             in_background: true,
+                            requested: now,
                             readers: Vec::new(),
                         },
                     );
@@ -215,6 +218,7 @@ impl Core {
         step.actions.push(Action::Write(block));
         step.report(now, EventKind::BlockFetched(block));
         if let Some(background) = &mut self.background {
+            background.round_trip_finished(now, pending_block.requested, step);
             background.measure(now, self.images[block.image.0].length_of(block), step);
         }
     }
