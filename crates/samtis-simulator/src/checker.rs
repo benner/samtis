@@ -16,6 +16,7 @@ const SMALLEST_BACKGROUND_LIMIT: u64 = 256 * 1024;
 pub enum Problem {
     FetchedTwice(Block),
     FetchedWithoutReader(Block),
+    WrittenWithoutFetch(Block),
     BackgroundDuringRead(Block),
     BackgroundOutOfOrder(Block),
     TooMuchInBackground(Block),
@@ -67,8 +68,8 @@ pub(crate) struct Checker {
     requested: BTreeSet<Block>,
     reported_requests: BTreeSet<Block>,
     fetched: BTreeMap<Block, Duration>,
-    urgent_on_the_way: BTreeSet<Block>,
-    background_on_the_way: BTreeSet<Block>,
+    saved_at_start: BTreeSet<Block>,
+    not_written: BTreeSet<Block>,
     background_not_written: BTreeSet<Block>,
     background_limit: u64,
     first_missing: usize,
@@ -116,7 +117,6 @@ impl Checker {
         if !self.requested.insert(block) {
             return Err(Problem::FetchedTwice(block));
         }
-        self.urgent_on_the_way.insert(block);
         let wanted = self
             .reads
             .values()
@@ -139,7 +139,6 @@ impl Checker {
         if self.all_blocks.get(self.first_missing) != Some(&block) {
             return Err(Problem::BackgroundOutOfOrder(block));
         }
-        self.background_on_the_way.insert(block);
         self.background_not_written.insert(block);
         if self.background_not_written.len() as u64 * BLOCK_SIZE > self.background_limit {
             return Err(Problem::TooMuchInBackground(block));
@@ -162,19 +161,25 @@ impl Checker {
     }
 
     fn a_read_waits_for_the_line(&self) -> bool {
-        let on_the_way = |block| {
-            self.urgent_on_the_way.contains(&block) || self.background_on_the_way.contains(&block)
-        };
+        let is_missing =
+            |block| !self.saved_at_start.contains(&block) && !self.fetched.contains_key(&block);
         self.reads
             .values()
             .filter(|read| read.answered.is_none())
-            .any(|read| read.blocks().any(on_the_way))
+            .any(|read| read.blocks().any(is_missing))
     }
 
     pub(crate) fn block_fetched(&mut self, now: Duration, block: Block) {
         self.fetched.insert(block, now);
-        self.urgent_on_the_way.remove(&block);
-        self.background_on_the_way.remove(&block);
+        self.not_written.insert(block);
+    }
+
+    pub(crate) fn write_started(&mut self, block: Block) -> Result<(), Problem> {
+        if self.not_written.remove(&block) {
+            Ok(())
+        } else {
+            Err(Problem::WrittenWithoutFetch(block))
+        }
     }
 
     pub(crate) fn block_written(&mut self, block: Block) {
@@ -279,8 +284,8 @@ impl Checker {
         self.reads.retain(|_, read| read.answered.is_some());
         self.everything_is_reported()?;
         self.fetched.clear();
-        self.urgent_on_the_way.clear();
-        self.background_on_the_way.clear();
+        self.saved_at_start.clone_from(map);
+        self.not_written.clear();
         self.background_not_written.clear();
         self.first_missing = 0;
         self.requested.clone_from(map);

@@ -275,3 +275,37 @@ fn measured_speed_is_close_to_the_real_one() {
         });
     assert!(last_speed.unwrap().abs_diff(BYTES_PER_SECOND) < BYTES_PER_SECOND / 20);
 }
+
+#[test]
+fn background_request_before_the_urgent_one_is_found() {
+    let last_block = numbered(BLOCK_COUNT - 1);
+    let problem = problem_with(|step| {
+        if matches!(step.actions.first(), Some(Action::Fetch(_))) {
+            let (first, count) = (last_block, 1);
+            step.actions
+                .insert(0, Action::FetchInBackground { first, count });
+        }
+    });
+
+    assert_eq!(problem, Problem::BackgroundDuringRead(last_block));
+}
+
+#[test]
+fn background_request_while_a_read_shares_a_block_is_found() {
+    let reads = vec![PlannedRead {
+        at: Duration::from_millis(1),
+        image: IMAGE,
+        offset: 0,
+        length: 1,
+    }];
+    let problem = problem_in(&conditions(reads), |step| {
+        let is_shared = |event: &Event| matches!(event.kind, EventKind::FetchShared { .. });
+        if step.events.iter().any(is_shared) {
+            let (first, count) = (numbered(4), 1);
+            step.actions
+                .push(Action::FetchInBackground { first, count });
+        }
+    });
+
+    assert_eq!(problem, Problem::BackgroundDuringRead(numbered(4)));
+}

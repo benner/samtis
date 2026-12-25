@@ -582,3 +582,126 @@ fn missing_release_of_the_background_is_found() {
 
     assert_eq!(problem, Problem::HeldTooLong);
 }
+
+fn one_image(reads: &[(u64, u64, u64)], crash: Option<(u64, Crash)>) -> Conditions {
+    let reads = reads
+        .iter()
+        .map(|&(milliseconds, offset, length)| PlannedRead {
+            at: Duration::from_millis(milliseconds),
+            image: IMAGE,
+            offset,
+            length,
+        });
+    let crashes = crash
+        .into_iter()
+        .map(|(milliseconds, crash)| (Duration::from_millis(milliseconds), crash));
+    Conditions {
+        image_sizes: vec![10 * BLOCK_SIZE],
+        delay: Duration::from_millis(40),
+        bytes_per_second: BLOCK_SIZE,
+        disk_bytes_per_second: 100_000_000,
+        in_background: false,
+        reads: reads.collect(),
+        crashes: crashes.collect(),
+    }
+}
+
+#[test]
+fn read_that_starts_past_the_end_gets_nothing() {
+    for offset in [10 * BLOCK_SIZE + 1, u64::MAX] {
+        let conditions = one_image(&[(0, offset, u64::MAX)], None);
+
+        let report = run_in(&conditions, 1, &mut Core::new(&[])).unwrap();
+
+        assert_eq!(report.events.len(), 2);
+    }
+}
+
+#[test]
+fn write_of_a_block_that_was_not_fetched_is_found() {
+    let problem = problem_with(|_, step| {
+        if let Some(Action::Fetch(block)) = step.actions.first().cloned() {
+            step.actions.push(Action::Write(block));
+        }
+    });
+
+    assert!(
+        matches!(problem, Problem::WrittenWithoutFetch(_)),
+        "{problem:?}"
+    );
+}
+
+#[test]
+fn second_write_of_a_block_is_found() {
+    let problem = problem_with(|_, step| {
+        if let Some(Action::Write(block)) = step.actions.first().cloned() {
+            step.actions.push(Action::Write(block));
+        }
+    });
+
+    assert!(
+        matches!(problem, Problem::WrittenWithoutFetch(_)),
+        "{problem:?}"
+    );
+}
+
+struct TrustsUnsavedBlocks {
+    core: Core,
+    written: Vec<Block>,
+}
+
+impl Program for TrustsUnsavedBlocks {
+    fn start(&mut self, image_sizes: &[u64], _saved: Vec<Block>) {
+        self.core.start(image_sizes, self.written.clone());
+    }
+
+    fn handle(&mut self, now: Duration, input: Input) -> Step {
+        if let Input::BlockWritten(block) = input {
+            self.written.push(block);
+        }
+        self.core.handle(now, input)
+    }
+}
+
+#[test]
+fn only_a_power_loss_damages_blocks_that_are_not_synced() {
+    let failures = [Crash::Kill, Crash::PowerLoss].map(|crash| {
+        let conditions = one_image(&[(0, 0, 1), (2_000, 0, BLOCK_SIZE)], Some((1_500, crash)));
+        let run = |seed| {
+            let (core, written) = (Core::new(&[]), Vec::new());
+            run_in(
+                &conditions,
+                seed,
+                &mut TrustsUnsavedBlocks { core, written },
+            )
+            .err()
+        };
+        (0..100)
+            .filter_map(run)
+            .map(|failure| failure.problem)
+            .collect::<Vec<_>>()
+    });
+
+    assert_eq!(failures[0], []);
+    assert!(failures[1].len() > 20, "{}", failures[1].len());
+    assert!(
+        failures[1]
+            .iter()
+            .all(|&problem| problem == Problem::WrongBytes(ReadId(1)))
+    );
+}
+
+#[test]
+fn crash_empties_the_line() {
+    let ten_seconds_of_data = (0, 0, 10 * BLOCK_SIZE);
+    let conditions = one_image(
+        &[ten_seconds_of_data, (1_500, 0, 1)],
+        Some((1_000, Crash::Kill)),
+    );
+
+    let report = run_in(&conditions, 1, &mut Core::new(&[])).unwrap();
+
+    let is_fetched = |event: &&Event| matches!(event.kind, EventKind::BlockFetched(_));
+    let fetched = report.events.iter().rfind(is_fetched).unwrap();
+    assert_eq!(fetched.at, Duration::from_millis(2_540));
+}
