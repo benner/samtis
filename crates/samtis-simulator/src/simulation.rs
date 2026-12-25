@@ -4,7 +4,7 @@ use std::time::Duration;
 use samtis_core::{Action, Block, Core, Event, ImageId, Input, ReadId, Step};
 
 use crate::checker::{Checker, Problem};
-use crate::conditions::{Conditions, Cut, LineChange};
+use crate::conditions::{Conditions, Cut, DelayChange, SpeedChange};
 use crate::disk::{Crash, Interrupted};
 use crate::image::Image;
 use crate::program::Program;
@@ -40,6 +40,7 @@ enum Happening {
     Input(Input),
     Crash(Crash),
     Cut(Cut),
+    DelayChange(DelayChange),
 }
 
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -53,25 +54,18 @@ enum Connection {
 struct Server {
     connection: Connection,
     away_until: Duration,
+    delay: Duration,
 }
 
 struct Pipe {
-    delay: Duration,
     bytes_per_second: u64,
-    change: Option<LineChange>,
+    change: Option<SpeedChange>,
     busy_until: Duration,
 }
 
 impl Pipe {
-    fn delay_at(&self, now: Duration) -> Duration {
-        match self.change {
-            Some(change) if now >= change.at => change.delay,
-            _ => self.delay,
-        }
-    }
-
-    fn transfer(&mut self, now: Duration, bytes: u64) -> Duration {
-        let start = self.busy_until.max(now + self.delay_at(now));
+    fn transfer(&mut self, earliest: Duration, bytes: u64) -> Duration {
+        let start = self.busy_until.max(earliest);
         let bytes_per_second = match self.change {
             Some(change) if start >= change.at => change.bytes_per_second,
             _ => self.bytes_per_second,
@@ -110,17 +104,16 @@ impl World {
                 Server {
                     connection: Connection::Ready,
                     away_until: Duration::ZERO,
+                    delay: conditions.delay,
                 };
                 sizes.len()
             ],
             line: Pipe {
-                delay: conditions.delay,
                 bytes_per_second: conditions.bytes_per_second,
-                change: conditions.line_change,
+                change: conditions.speed_change,
                 busy_until: Duration::ZERO,
             },
             disk: Pipe {
-                delay: Duration::ZERO,
                 bytes_per_second: conditions.disk_bytes_per_second,
                 change: None,
                 busy_until: Duration::ZERO,
@@ -149,6 +142,9 @@ impl World {
         for &cut in &conditions.cuts {
             world.schedule_happening(cut.at, Happening::Cut(cut));
         }
+        for &change in &conditions.delay_changes {
+            world.schedule_happening(change.at, Happening::DelayChange(change));
+        }
         world
     }
 
@@ -159,7 +155,8 @@ impl World {
 
     fn deliver(&mut self, block: Block) {
         let length = self.images[block.image.0].length_of(block);
-        let delivered = self.line.transfer(self.now, length);
+        let earliest = self.now + self.servers[block.image.0].delay;
+        let delivered = self.line.transfer(earliest, length);
         let longest_extra_delay = self.longest_extra_delay.as_micros() as u64;
         let extra_delay = self.random.microseconds(0..=longest_extra_delay);
         self.schedule(delivered + extra_delay, Input::BlockFetched(block));
@@ -250,7 +247,7 @@ impl World {
             return Err(Problem::UnexpectedConnect(image));
         }
         server.connection = Connection::Connecting;
-        let finished = self.now + self.line.delay_at(self.now);
+        let finished = self.now + server.delay;
         let is_away = finished < server.away_until;
         let result = [Input::LineReady(image), Input::LineLost(image)][usize::from(is_away)];
         self.schedule(finished, result);
@@ -274,6 +271,7 @@ impl World {
                 happening,
                 Happening::Crash(_)
                     | Happening::Cut(_)
+                    | Happening::DelayChange(_)
                     | Happening::Input(Input::ReadArrived { .. })
             )
         });
@@ -356,6 +354,7 @@ impl World {
             self.telemetry.event(self.now, event, line)?;
             self.report.events.push(event);
         }
+        self.checker.step_finished()?;
         self.telemetry.step_finished(line)
     }
 
@@ -384,6 +383,9 @@ impl World {
                     if let Some(input) = self.cut(cut) {
                         self.give(input, program)?;
                     }
+                }
+                Some(Happening::DelayChange(change)) => {
+                    self.servers[change.image.0].delay = change.delay;
                 }
                 Some(Happening::Crash(crash)) => self.crash(crash, program)?,
                 None => return self.checker.finished(&self.map(), self.in_background),

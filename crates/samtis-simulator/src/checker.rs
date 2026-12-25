@@ -79,6 +79,8 @@ pub(crate) struct Checker {
     fetched: BTreeMap<Block, Duration>,
     saved_at_start: BTreeSet<Block>,
     not_written: BTreeSet<Block>,
+    written: BTreeSet<Block>,
+    shares_expected: BTreeSet<(Block, ReadId)>,
     background_not_written: BTreeSet<Block>,
     background_limit: u64,
 }
@@ -106,16 +108,21 @@ impl Checker {
         read: ReadId,
         bytes: Range<u64>,
     ) {
-        self.reads.insert(
-            read,
-            Read {
-                image,
-                bytes,
-                arrived: now,
-                answered: None,
-                reported: false,
-            },
-        );
+        let state = Read {
+            image,
+            bytes,
+            arrived: now,
+            answered: None,
+            reported: false,
+        };
+        let is_shared = |block: &Block| {
+            let is_here = self.saved_at_start.contains(block) || self.written.contains(block);
+            let is_wanted = self.images[image.0].is_lost && self.is_wanted(*block);
+            !is_here && (self.requested.contains(block) || is_wanted)
+        };
+        let shares = state.blocks().filter(is_shared);
+        self.shares_expected = shares.map(|block| (block, read)).collect();
+        self.reads.insert(read, state);
     }
 
     pub(crate) fn fetch_requested(&mut self, block: Block) -> Result<(), Problem> {
@@ -125,11 +132,7 @@ impl Checker {
         if !self.requested.insert(block) {
             return Err(Problem::FetchedTwice(block));
         }
-        let wanted = self
-            .reads
-            .values()
-            .any(|read| read.answered.is_none() && read.needs(block));
-        if wanted {
+        if self.is_wanted(block) {
             Ok(())
         } else {
             Err(Problem::FetchedWithoutReader(block))
@@ -228,6 +231,7 @@ impl Checker {
 
     pub(crate) fn block_written(&mut self, block: Block) {
         self.background_not_written.remove(&block);
+        self.written.insert(block);
     }
 
     pub(crate) fn read_answered(
@@ -272,9 +276,7 @@ impl Checker {
                 is_true.then_some(()).ok_or(wrong)
             }
             EventKind::FetchShared { block, read } => {
-                let is_shared = self.requested.contains(&block)
-                    || self.images[block.image.0].is_lost && self.another_read_waits(read, block);
-                let is_true = self.read_needs(read, block) && is_shared;
+                let is_true = self.shares_expected.remove(&(block, read));
                 is_true.then_some(()).ok_or(wrong)
             }
             EventKind::BackgroundRequested { first, count, .. } => {
@@ -294,10 +296,20 @@ impl Checker {
         }
     }
 
-    fn another_read_waits(&self, id: ReadId, block: Block) -> bool {
+    pub(crate) fn step_finished(&self) -> Result<(), Problem> {
+        match self.shares_expected.first() {
+            Some(&(block, read)) => {
+                let missing = EventKind::FetchShared { block, read };
+                Err(Problem::EventMissing(missing))
+            }
+            None => Ok(()),
+        }
+    }
+
+    fn is_wanted(&self, block: Block) -> bool {
         self.reads
-            .iter()
-            .any(|(&other, read)| other != id && read.answered.is_none() && read.needs(block))
+            .values()
+            .any(|read| read.answered.is_none() && read.needs(block))
     }
 
     fn read_needs(&self, id: ReadId, block: Block) -> bool {
@@ -338,6 +350,7 @@ impl Checker {
         self.fetched.clear();
         self.saved_at_start.clone_from(map);
         self.not_written.clear();
+        self.written.clear();
         self.background_not_written.clear();
         for progress in &mut self.images {
             progress.first_missing = 0;

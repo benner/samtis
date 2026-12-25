@@ -23,10 +23,16 @@ pub struct Cut {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct LineChange {
+pub struct SpeedChange {
     pub at: Duration,
-    pub delay: Duration,
     pub bytes_per_second: u64,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct DelayChange {
+    pub at: Duration,
+    pub image: ImageId,
+    pub delay: Duration,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -35,7 +41,8 @@ pub struct Conditions {
     pub delay: Duration,
     pub longest_extra_delay: Duration,
     pub bytes_per_second: u64,
-    pub line_change: Option<LineChange>,
+    pub speed_change: Option<SpeedChange>,
+    pub delay_changes: Vec<DelayChange>,
     pub disk_bytes_per_second: u64,
     pub in_background: bool,
     pub reads: Vec<PlannedRead>,
@@ -45,12 +52,12 @@ pub struct Conditions {
 
 impl Conditions {
     pub(crate) fn longest_round_trip(&self) -> Duration {
-        let changed = self.line_change.map(|change| change.delay);
-        self.delay.max(changed.unwrap_or_default()) + self.longest_extra_delay
+        let changed = self.delay_changes.iter().map(|change| change.delay);
+        self.delay.max(changed.max().unwrap_or_default()) + self.longest_extra_delay
     }
 
     pub(crate) fn fastest_measured_speed(&self) -> u64 {
-        let changed = self.line_change.map(|change| change.bytes_per_second);
+        let changed = self.speed_change.map(|change| change.bytes_per_second);
         let fastest = self.bytes_per_second.max(changed.unwrap_or_default());
         let measured = BACKGROUND_WINDOW + self.longest_extra_delay;
         fastest * measured.as_micros() as u64 / BACKGROUND_WINDOW.as_micros() as u64
@@ -67,7 +74,8 @@ impl Conditions {
             delay: random.microseconds(1_000..=longest_delay),
             longest_extra_delay: random.microseconds(0..=100_000) * random.number(0..=1) as u32,
             bytes_per_second: random.number(1_000_000..=fastest_line),
-            line_change: None,
+            speed_change: None,
+            delay_changes: Vec::new(),
             disk_bytes_per_second: random.number(500_000..=100_000_000),
             in_background: random.number(0..=1) == 1,
             reads: Vec::new(),
@@ -100,6 +108,27 @@ impl Conditions {
                 at: random.microseconds(0..=end.as_micros() as u64),
                 image: ImageId(random.number(0..=image_count - 1) as usize),
                 lasts: random.microseconds(0..=longest_cut),
+            });
+        }
+        for image in 0..conditions.image_sizes.len() {
+            let cuts = conditions.cuts.iter().filter(|cut| cut.image.0 == image);
+            let mut moments: Vec<Duration> = cuts.map(|cut| cut.at).collect();
+            moments.push(Duration::ZERO);
+            moments.push(random.microseconds(0..=end.as_micros() as u64));
+            for at in moments {
+                if random.number(0..=2) == 0 {
+                    conditions.delay_changes.push(DelayChange {
+                        at,
+                        image: ImageId(image),
+                        delay: random.microseconds(1_000..=longest_delay),
+                    });
+                }
+            }
+        }
+        if random.number(0..=3) == 0 {
+            conditions.speed_change = Some(SpeedChange {
+                at: random.microseconds(0..=end.as_micros() as u64),
+                bytes_per_second: random.number(1_000_000..=fastest_line),
             });
         }
         conditions
