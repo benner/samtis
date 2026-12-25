@@ -29,6 +29,7 @@ pub enum Input {
     LineLost(ImageId),
     LineReady(ImageId),
     ConnectFailed(ImageId),
+    ImageFailed(ImageId),
     Woke,
 }
 
@@ -84,6 +85,10 @@ pub enum EventKind {
         held: Duration,
     },
     LineLost {
+        image: ImageId,
+        blocks: u64,
+    },
+    ImageFailed {
         image: ImageId,
         blocks: u64,
     },

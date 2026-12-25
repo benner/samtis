@@ -13,6 +13,7 @@ pub(crate) struct Image {
     pub(crate) saver: Saver,
     pub(crate) next_in_background: u64,
     pub(crate) lost_line: Option<LostLine>,
+    pub(crate) has_failed: bool,
     pub(crate) trust: Trust,
     pub(crate) silence: Silence,
 }
@@ -26,13 +27,14 @@ impl Image {
             saver: Saver::new(id),
             next_in_background: 0,
             lost_line: None,
+            has_failed: false,
             trust: Trust::default(),
             silence: Silence::default(),
         }
     }
 
     pub(crate) fn has_line(&self) -> bool {
-        self.lost_line.is_none()
+        self.lost_line.is_none() && !self.has_failed
     }
 
     pub(crate) fn block_count(&self) -> u64 {

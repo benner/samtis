@@ -46,6 +46,7 @@ pub(crate) struct Telemetry {
     fastest: u64,
     expected: Vec<EventKind>,
     lost_lines: BTreeMap<ImageId, LostLine>,
+    failed_images: BTreeSet<ImageId>,
     silent_since: BTreeMap<ImageId, Duration>,
     attempts_without_a_block: BTreeMap<ImageId, (Duration, u32)>,
     requested: BTreeMap<Block, Duration>,
@@ -88,7 +89,7 @@ impl Telemetry {
                 offset,
                 length,
             }),
-            Input::BlockFetched(block) if self.lost_lines.contains_key(&block.image) => {
+            Input::BlockFetched(block) if !self.has_line(block.image) => {
                 Some(EventKind::LateBlockIgnored(block))
             }
             Input::BlockFetched(block) => {
@@ -121,6 +122,12 @@ impl Telemetry {
                     })
             }
             Input::LineLost(image) => Some(self.line_lost(now, image)),
+            Input::ImageFailed(image) => {
+                self.lost_lines.remove(&image);
+                self.failed_images.insert(image);
+                let blocks = self.drop_blocks_on_the_way(image);
+                Some(EventKind::ImageFailed { image, blocks })
+            }
             Input::ConnectFailed(image) => self.lost_lines.get_mut(&image).map(|lost_line| {
                 let pause = lost_line.pause();
                 lost_line.connect_at = now + pause;
@@ -163,6 +170,15 @@ impl Telemetry {
         };
         lost_line.connect_at += lost_line.pause();
         self.lost_lines.insert(image, lost_line);
+        let blocks = self.drop_blocks_on_the_way(image);
+        EventKind::LineLost { image, blocks }
+    }
+
+    fn has_line(&self, image: ImageId) -> bool {
+        !self.lost_lines.contains_key(&image) && !self.failed_images.contains(&image)
+    }
+
+    fn drop_blocks_on_the_way(&mut self, image: ImageId) -> u64 {
         self.silent_since.remove(&image);
         let is_lost = |block: &Block, _: &mut Duration| block.image == image;
         let mut blocks = 0;
@@ -176,7 +192,7 @@ impl Telemetry {
             self.not_written.remove(&block);
             self.background_block_gone(block);
         }
-        EventKind::LineLost { image, blocks }
+        blocks
     }
 
     fn background_block_gone(&mut self, block: Block) {
@@ -261,6 +277,7 @@ impl Telemetry {
             | EventKind::BlockWritten(_)
             | EventKind::LineLost { .. }
             | EventKind::LateBlockIgnored(_)
+            | EventKind::ImageFailed { .. }
             | EventKind::LineSilent { .. }
             | EventKind::ConnectStarted { .. }
             | EventKind::ConnectFailed { .. }

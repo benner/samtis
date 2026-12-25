@@ -102,9 +102,10 @@ impl Core {
                 let lost_line = lost_line.expect("the line was lost");
                 lost_line.connect_failed(now, &mut step);
             }
+            Input::ImageFailed(image) => self.image_failed(now, image, &mut step),
             Input::LineReady(image) => self.line_ready(now, image, &mut step),
             Input::Woke => {
-                self.fail_overdue_reads(now, &mut step);
+                self.fail_hopeless_reads(now, &mut step);
                 for (position, image) in self.images.iter_mut().enumerate() {
                     image.saver.start_if_due(now, &mut step);
                     image
@@ -181,12 +182,16 @@ impl Core {
                 }
             }
         }
-        if !self.images[image.0].has_line() && pending_read.not_fetched > 0 {
+        let has_failed = self.images[image.0].has_failed;
+        if self.images[image.0].lost_line.is_some() && pending_read.not_fetched > 0 {
             self.wake_at_time_limit(now, step);
         }
         let previous = self.pending_reads.insert(read, pending_read);
         assert!(previous.is_none(), "{read:?} is already waiting");
         self.answer_if_ready(now, read, step);
+        if has_failed {
+            self.fail_hopeless_reads(now, step);
+        }
     }
 
     fn fetch_in_background(&mut self, now: Duration, step: &mut Step) {
@@ -252,7 +257,36 @@ impl Core {
 
     fn line_lost(&mut self, now: Duration, image: ImageId, step: &mut Step) {
         let state = &mut self.images[image.0];
-        assert!(state.lost_line.is_none(), "the line is lost already");
+        assert!(state.has_line(), "the line is lost already");
+        let blocks = self.drop_blocks_on_the_way(image);
+        step.report(now, EventKind::LineLost { image, blocks });
+        let state = &mut self.images[image.0];
+        state.lost_line = Some(LostLine::new(now, image, &state.trust, step));
+        self.fail_hopeless_reads(now, step);
+        let waiting_since: BTreeSet<Duration> = self
+            .pending_reads
+            .values()
+            .filter(|read| read.image == image && read.not_fetched > 0)
+            .map(|read| read.last_progress)
+            .collect();
+        for since in waiting_since {
+            self.wake_at_time_limit(since, step);
+        }
+    }
+
+    fn image_failed(&mut self, now: Duration, image: ImageId, step: &mut Step) {
+        let state = &mut self.images[image.0];
+        assert!(!state.has_failed, "the image failed already");
+        state.has_failed = true;
+        state.lost_line = None;
+        let blocks = self.drop_blocks_on_the_way(image);
+        step.report(now, EventKind::ImageFailed { image, blocks });
+        self.fail_hopeless_reads(now, step);
+    }
+
+    fn drop_blocks_on_the_way(&mut self, image: ImageId) -> u64 {
+        let state = &mut self.images[image.0];
+        state.silence = Silence::default();
         let (mut blocks, mut background_blocks) = (0, 0);
         self.pending_blocks.retain(|block, pending_block| {
             if block.image != image || pending_block.stage != Stage::Fetching {
@@ -271,19 +305,7 @@ impl Core {
         if let Some(background) = &mut self.background {
             background.make_room(background_blocks);
         }
-        step.report(now, EventKind::LineLost { image, blocks });
-        state.silence = Silence::default();
-        state.lost_line = Some(LostLine::new(now, image, &state.trust, step));
-        self.fail_overdue_reads(now, step);
-        let waiting_since: BTreeSet<Duration> = self
-            .pending_reads
-            .values()
-            .filter(|read| read.image == image && read.not_fetched > 0)
-            .map(|read| read.last_progress)
-            .collect();
-        for since in waiting_since {
-            self.wake_at_time_limit(since, step);
-        }
+        blocks
     }
 
     fn wake_at_time_limit(&self, since: Duration, step: &mut Step) {
@@ -292,23 +314,21 @@ impl Core {
         }
     }
 
-    fn fail_overdue_reads(&mut self, now: Duration, step: &mut Step) {
-        let Some(limit) = self.read_time_limit else {
-            return;
+    fn fail_hopeless_reads(&mut self, now: Duration, step: &mut Step) {
+        let is_hopeless = |_: &ReadId, read: &mut PendingRead| {
+            let image = &self.images[read.image.0];
+            let waited = now - read.last_progress;
+            let is_late = self.read_time_limit.is_some_and(|limit| waited >= limit);
+            read.not_fetched > 0 && (image.has_failed || !image.has_line() && is_late)
         };
-        let is_overdue = |_: &ReadId, read: &mut PendingRead| {
-            read.not_fetched > 0
-                && !self.images[read.image.0].has_line()
-                && now - read.last_progress >= limit
-        };
-        let overdue: BTreeMap<_, _> = self.pending_reads.extract_if(.., is_overdue).collect();
-        if overdue.is_empty() {
+        let failed_reads: BTreeMap<_, _> = self.pending_reads.extract_if(.., is_hopeless).collect();
+        if failed_reads.is_empty() {
             return;
         }
         self.pending_blocks.retain(|block, pending_block| {
             pending_block
                 .readers
-                .retain(|read| !overdue.contains_key(read));
+                .retain(|read| !failed_reads.contains_key(read));
             let is_wanted =
                 pending_block.stage != Stage::WaitingForLine || !pending_block.readers.is_empty();
             if !is_wanted {
@@ -317,7 +337,7 @@ impl Core {
             }
             is_wanted
         });
-        for (read, mut pending_read) in overdue {
+        for (read, mut pending_read) in failed_reads {
             pending_read.count_time(now);
             let (image, waited) = (pending_read.image, pending_read.waited);
             step.actions.push(Action::Fail(read));
