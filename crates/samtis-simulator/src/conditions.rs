@@ -49,7 +49,8 @@ impl Conditions {
             conditions.reads.push(PlannedRead {
                 at,
                 image,
-                offset: random.number(0..=conditions.image_sizes[image.0]) / unit * unit,
+                offset: random.number(0..=conditions.image_sizes[image.0] + BLOCK_SIZE) / unit
+                    * unit,
                 length: random.number(0..=4 * BLOCK_SIZE) / unit * unit,
             });
         }

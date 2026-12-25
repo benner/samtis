@@ -145,9 +145,9 @@ impl World {
                 offset,
                 length,
             } => {
-                let end = (offset + length).min(self.images[image.0].size());
-                self.checker
-                    .read_arrived(self.now, image, read, offset..end);
+                let size = self.images[image.0].size();
+                let bytes = offset.min(size)..offset.saturating_add(length).min(size);
+                self.checker.read_arrived(self.now, image, read, bytes);
             }
             Input::BlockFetched(block) => self.checker.block_fetched(self.now, block),
             Input::BlockWritten(block) => {
@@ -216,6 +216,7 @@ impl World {
                     }
                 }
                 Action::Write(block) => {
+                    self.checker.write_started(block)?;
                     let image = &mut self.images[block.image.0];
                     image.disk.start_write(block);
                     let transferred = self.disk.transfer(self.now, image.length_of(block));
