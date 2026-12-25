@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use samtis_core::{Action, BLOCK_SIZE, Block, Core, Event, EventKind, ImageId, Input, Step};
-use samtis_simulator::{Conditions, PlannedRead, Problem, Program, Report, run_in};
+use samtis_simulator::{Conditions, LineChange, PlannedRead, Problem, Program, Report, run_in};
 
 const IMAGE: ImageId = ImageId(0);
 
@@ -26,7 +26,7 @@ fn conditions_with(image_count: u64, reads: Vec<PlannedRead>) -> Conditions {
         delay: DELAY,
         longest_extra_delay: Duration::ZERO,
         bytes_per_second: BYTES_PER_SECOND,
-        slower_line: None,
+        line_change: None,
         disk_bytes_per_second: FAST_DISK,
         in_background: true,
         reads,
@@ -140,7 +140,11 @@ fn waits_are_short_again_after_the_line_got_ten_times_slower() {
     let longest_wait = |after| {
         let conditions = Conditions {
             bytes_per_second: 10_000_000,
-            slower_line: Some((slower_since, 1_000_000)),
+            line_change: Some(LineChange {
+                at: slower_since,
+                delay: DELAY,
+                bytes_per_second: 1_000_000,
+            }),
             ..conditions(reads(after))
         };
         let report = run_in(&conditions, 1, &mut Core::new(&[])).unwrap();
@@ -177,6 +181,67 @@ fn background_gets_up_to_speed_on_a_line_with_a_long_delay() {
         let passed = second_half[second_half.len() - 1] - second_half[0];
         let used = bytes as f64 / BYTES_PER_SECOND as f64 / passed.as_secs_f64();
         assert!(used > 0.9, "{milliseconds} ms: {used}");
+    }
+}
+
+#[test]
+fn background_gets_back_to_speed_after_the_delay_grows() {
+    let bytes_per_second = 1_000_000;
+    let conditions = Conditions {
+        image_sizes: vec![1_800 * BLOCK_SIZE],
+        delay: Duration::from_millis(20),
+        bytes_per_second,
+        line_change: Some(LineChange {
+            at: Duration::from_secs(10),
+            delay: Duration::from_secs(1),
+            bytes_per_second,
+        }),
+        ..conditions(Vec::new())
+    };
+
+    let report = run_in(&conditions, 1, &mut Core::new(&[])).unwrap();
+
+    let (from, until) = (Duration::from_secs(50), Duration::from_secs(110));
+    let arrived = report.events.iter().filter(|event| {
+        matches!(event.kind, EventKind::BlockFetched(_)) && (from..until).contains(&event.at)
+    });
+    let bytes = arrived.count() as u64 * BLOCK_SIZE;
+    let used = bytes as f64 / bytes_per_second as f64 / (until - from).as_secs_f64();
+    assert!(used > 0.9, "{used}");
+}
+
+#[test]
+fn measuring_the_round_trip_again_costs_little() {
+    for (milliseconds, least_used) in [(40, 0.98), (600, 0.95)] {
+        let bytes_per_second = 1_000_000;
+        let conditions = Conditions {
+            image_sizes: vec![1_600 * BLOCK_SIZE],
+            delay: Duration::from_millis(milliseconds),
+            bytes_per_second,
+            ..conditions(Vec::new())
+        };
+
+        let report = run_in(&conditions, 1, &mut Core::new(&[])).unwrap();
+
+        let (from, until) = (Duration::from_secs(20), Duration::from_secs(100));
+        let mut bytes = 0;
+        for event in &report.events {
+            if !(from..until).contains(&event.at) {
+                continue;
+            }
+            match event.kind {
+                EventKind::BlockFetched(_) => bytes += BLOCK_SIZE,
+                EventKind::SpeedMeasured {
+                    average_bytes_per_second,
+                } => assert!(
+                    average_bytes_per_second > bytes_per_second * 9 / 10,
+                    "{event:?}"
+                ),
+                _ => {}
+            }
+        }
+        let used = bytes as f64 / bytes_per_second as f64 / (until - from).as_secs_f64();
+        assert!(used > least_used, "{milliseconds} ms: {used}");
     }
 }
 

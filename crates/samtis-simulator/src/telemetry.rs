@@ -3,6 +3,7 @@ use std::time::Duration;
 
 use samtis_core::{
     Action, BLOCK_SIZE, Block, Event, EventKind, ImageId, Input, LONGEST_CONNECT_PAUSE,
+    ROUND_TRIP_INTERVAL,
 };
 
 use crate::checker::Problem;
@@ -43,6 +44,7 @@ pub(crate) struct Telemetry {
     blocks_in_flight: u64,
     round_trip: Duration,
     shortest_round_trip: Option<Duration>,
+    round_trip_since: Duration,
     background_started: bool,
     held_since: Option<Duration>,
     saves: BTreeMap<ImageId, Save>,
@@ -214,7 +216,12 @@ impl Telemetry {
             }
             EventKind::RoundTripMeasured { shortest } => {
                 let previous = self.shortest_round_trip.replace(shortest);
-                shortest == self.round_trip && previous.is_none_or(|previous| shortest < previous)
+                let is_old = now - self.round_trip_since >= ROUND_TRIP_INTERVAL;
+                if previous.is_none() || is_old {
+                    self.round_trip_since = now;
+                }
+                let is_shorter = previous.is_none_or(|previous| shortest < previous);
+                shortest == self.round_trip && (is_shorter || is_old)
             }
             EventKind::SpeedMeasured {
                 average_bytes_per_second,

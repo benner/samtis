@@ -4,7 +4,7 @@ use std::time::Duration;
 use samtis_core::{Action, Block, Core, Event, ImageId, Input, ReadId, Step};
 
 use crate::checker::{Checker, Problem};
-use crate::conditions::{Conditions, Cut};
+use crate::conditions::{Conditions, Cut, LineChange};
 use crate::disk::{Crash, Interrupted};
 use crate::image::Image;
 use crate::program::Program;
@@ -57,15 +57,22 @@ struct Server {
 struct Pipe {
     delay: Duration,
     bytes_per_second: u64,
-    slower: Option<(Duration, u64)>,
+    change: Option<LineChange>,
     busy_until: Duration,
 }
 
 impl Pipe {
+    fn delay_at(&self, now: Duration) -> Duration {
+        match self.change {
+            Some(change) if now >= change.at => change.delay,
+            _ => self.delay,
+        }
+    }
+
     fn transfer(&mut self, now: Duration, bytes: u64) -> Duration {
-        let start = self.busy_until.max(now + self.delay);
-        let bytes_per_second = match self.slower {
-            Some((since, bytes_per_second)) if start >= since => bytes_per_second,
+        let start = self.busy_until.max(now + self.delay_at(now));
+        let bytes_per_second = match self.change {
+            Some(change) if start >= change.at => change.bytes_per_second,
             _ => self.bytes_per_second,
         };
         self.busy_until = start + Duration::from_micros(bytes * 1_000_000 / bytes_per_second);
@@ -108,13 +115,13 @@ impl World {
             line: Pipe {
                 delay: conditions.delay,
                 bytes_per_second: conditions.bytes_per_second,
-                slower: conditions.slower_line,
+                change: conditions.line_change,
                 busy_until: Duration::ZERO,
             },
             disk: Pipe {
                 delay: Duration::ZERO,
                 bytes_per_second: conditions.disk_bytes_per_second,
-                slower: None,
+                change: None,
                 busy_until: Duration::ZERO,
             },
             random,
@@ -228,7 +235,7 @@ impl World {
             return Err(Problem::UnexpectedConnect(image));
         }
         server.connection = Connection::Connecting;
-        let finished = self.now + self.line.delay;
+        let finished = self.now + self.line.delay_at(self.now);
         let is_away = finished < server.away_until;
         let result = [Input::LineReady(image), Input::LineLost(image)][usize::from(is_away)];
         self.schedule(finished, result);

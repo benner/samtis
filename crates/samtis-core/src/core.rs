@@ -289,8 +289,8 @@ impl Core {
         step.actions.push(Action::Write(block));
         step.report(now, EventKind::BlockFetched(block));
         if let Some(background) = &mut self.background {
-            background.round_trip_finished(now, pending_block.requested, step);
             background.measure(now, self.images[block.image.0].length_of(block), step);
+            background.round_trip_finished(now, pending_block.requested, step);
         }
     }
 

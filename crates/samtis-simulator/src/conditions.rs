@@ -22,13 +22,20 @@ pub struct Cut {
     pub lasts: Duration,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct LineChange {
+    pub at: Duration,
+    pub delay: Duration,
+    pub bytes_per_second: u64,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Conditions {
     pub image_sizes: Vec<u64>,
     pub delay: Duration,
     pub longest_extra_delay: Duration,
     pub bytes_per_second: u64,
-    pub slower_line: Option<(Duration, u64)>,
+    pub line_change: Option<LineChange>,
     pub disk_bytes_per_second: u64,
     pub in_background: bool,
     pub reads: Vec<PlannedRead>,
@@ -37,9 +44,16 @@ pub struct Conditions {
 }
 
 impl Conditions {
+    pub(crate) fn longest_round_trip(&self) -> Duration {
+        let changed = self.line_change.map(|change| change.delay);
+        self.delay.max(changed.unwrap_or_default()) + self.longest_extra_delay
+    }
+
     pub(crate) fn fastest_measured_speed(&self) -> u64 {
+        let changed = self.line_change.map(|change| change.bytes_per_second);
+        let fastest = self.bytes_per_second.max(changed.unwrap_or_default());
         let measured = BACKGROUND_WINDOW + self.longest_extra_delay;
-        self.bytes_per_second * measured.as_micros() as u64 / BACKGROUND_WINDOW.as_micros() as u64
+        fastest * measured.as_micros() as u64 / BACKGROUND_WINDOW.as_micros() as u64
     }
 
     pub(crate) fn random(random: &mut Random) -> Self {
@@ -53,7 +67,7 @@ impl Conditions {
             delay: random.microseconds(1_000..=longest_delay),
             longest_extra_delay: random.microseconds(0..=100_000) * random.number(0..=1) as u32,
             bytes_per_second: random.number(1_000_000..=fastest_line),
-            slower_line: None,
+            line_change: None,
             disk_bytes_per_second: random.number(500_000..=100_000_000),
             in_background: random.number(0..=1) == 1,
             reads: Vec::new(),

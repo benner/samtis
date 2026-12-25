@@ -450,7 +450,7 @@ fn run_follows_the_given_conditions() {
         delay: Duration::from_millis(40),
         longest_extra_delay: Duration::ZERO,
         bytes_per_second: BLOCK_SIZE * 100,
-        slower_line: None,
+        line_change: None,
         disk_bytes_per_second: BLOCK_SIZE,
         in_background: false,
         reads: vec![PlannedRead {
@@ -691,7 +691,7 @@ fn one_image(reads: &[(u64, u64, u64)], crash: Option<(u64, Crash)>) -> Conditio
         delay: Duration::from_millis(40),
         longest_extra_delay: Duration::ZERO,
         bytes_per_second: BLOCK_SIZE,
-        slower_line: None,
+        line_change: None,
         disk_bytes_per_second: 100_000_000,
         in_background: false,
         reads: reads.collect(),

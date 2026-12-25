@@ -346,3 +346,30 @@ fn urgent_blocks_count_for_the_speed() {
         average_bytes_per_second
     }));
 }
+
+#[test]
+fn round_trip_is_measured_again_on_an_empty_line_after_thirty_seconds() {
+    let mut core = Core::new(&[IMAGE_SIZE]);
+    core.handle(at(0), Input::StartBackground);
+    core.handle(at(20), Input::BlockFetched(numbered(0)));
+    let before = core.handle(at(30_019), Input::BlockWritten(numbered(0)));
+    for number in 1..=4 {
+        core.handle(at(30_020), Input::BlockFetched(numbered(number)));
+    }
+
+    let written: Vec<usize> = (1..=4)
+        .map(|number| {
+            let step = core.handle(at(30_020), Input::BlockWritten(numbered(number)));
+            step.actions
+                .iter()
+                .filter(|action| matches!(action, Action::FetchInBackground { .. }))
+                .count()
+        })
+        .collect();
+    let fetched = core.handle(at(31_020), Input::BlockFetched(numbered(5)));
+
+    let shortest = Duration::from_secs(1);
+    assert_eq!(before.actions.len(), 2);
+    assert_eq!(written, [0, 0, 0, 4]);
+    assert!(kinds(fetched).contains(&EventKind::RoundTripMeasured { shortest }));
+}

@@ -25,7 +25,7 @@ fn conditions(cuts: &[(u64, u64)]) -> Conditions {
         delay: milliseconds(40),
         longest_extra_delay: Duration::ZERO,
         bytes_per_second: 3_000_000,
-        slower_line: None,
+        line_change: None,
         disk_bytes_per_second: 100_000_000,
         in_background: true,
         reads: Vec::new(),
