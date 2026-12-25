@@ -1,34 +1,52 @@
+use std::sync::LazyLock;
 use std::time::Duration;
 
 use samtis_core::{Action, Block, Core, EventKind, Input, ReadId, Step};
-use samtis_simulator::{Problem, run, run_with};
+use samtis_simulator::{Crash, Failure, Problem, Program, Report, Restart, run, run_with};
 
 const SEEDS: u64 = 1_000;
 
-fn problem_with(mut damage: impl FnMut(Input, &mut Step)) -> Problem {
-    run_with(4711, |image_size| {
-        let mut core = Core::new(image_size);
-        move |now, input| {
-            let mut step = core.handle(now, input);
-            damage(input, &mut step);
-            step
-        }
-    })
-    .unwrap_err()
-    .problem
+static RUNS: LazyLock<Vec<Report>> =
+    LazyLock::new(|| (0..SEEDS).map(|seed| run(seed).unwrap()).collect());
+
+struct Damaged<Damage> {
+    core: Core,
+    damage: Damage,
+}
+
+impl<Damage: FnMut(Input, &mut Step)> Program for Damaged<Damage> {
+    fn start(&mut self, image_size: u64, saved: Vec<Block>) {
+        self.core.start(image_size, saved);
+    }
+
+    fn handle(&mut self, now: Duration, input: Input) -> Step {
+        let mut step = self.core.handle(now, input);
+        (self.damage)(input, &mut step);
+        step
+    }
+}
+
+fn failure_with(damage: impl FnMut(Input, &mut Step)) -> Failure {
+    let core = Core::new(0);
+    let mut program = Damaged { core, damage };
+    (0..SEEDS)
+        .find_map(|seed| run_with(seed, &mut program).err())
+        .unwrap()
+}
+
+fn problem_with(damage: impl FnMut(Input, &mut Step)) -> Problem {
+    failure_with(damage).problem
 }
 
 #[test]
 fn every_seed_passes() {
-    for seed in 0..SEEDS {
-        run(seed).unwrap();
-    }
+    assert_eq!(RUNS.len() as u64, SEEDS);
 }
 
 #[test]
 fn seeds_reach_shared_fetches_and_reads_of_blocks_that_are_here() {
     let (mut shared, mut without_wait) = (0, 0);
-    for event in (0..SEEDS).flat_map(|seed| run(seed).unwrap()) {
+    for event in RUNS.iter().flat_map(|run| &run.events) {
         match event.kind {
             EventKind::FetchShared { .. } => shared += 1,
             EventKind::ReadAnswered { waited, .. } if waited.total().is_zero() => without_wait += 1,
@@ -41,18 +59,69 @@ fn seeds_reach_shared_fetches_and_reads_of_blocks_that_are_here() {
 }
 
 #[test]
+fn seeds_reach_several_saves_and_blocks_written_during_a_save() {
+    let (mut runs_with_several_saves, mut written_during_save) = (0, 0);
+    for run in RUNS.iter() {
+        let (mut saves, mut saving) = (0, false);
+        for event in &run.events {
+            match event.kind {
+                EventKind::SaveStarted { .. } => (saves, saving) = (saves + 1, true),
+                EventKind::SaveFinished { .. } => saving = false,
+                EventKind::BlockWritten(_) if saving => written_during_save += 1,
+                _ => {}
+            }
+        }
+        runs_with_several_saves += u64::from(saves > 1);
+    }
+
+    assert!(
+        runs_with_several_saves > SEEDS / 4,
+        "{runs_with_several_saves}"
+    );
+    assert!(written_during_save > SEEDS / 5, "{written_during_save}");
+}
+
+#[test]
+fn seeds_reach_both_crashes_at_every_stage_of_saving() {
+    for crash in [Crash::Kill, Crash::PowerLoss] {
+        let restarts = || {
+            RUNS.iter()
+                .flat_map(|run| &run.restarts)
+                .filter(move |restart| restart.crash == crash)
+        };
+        let count = |wanted: fn(&Restart) -> bool| restarts().filter(|&run| wanted(run)).count();
+        let reached = [
+            count(|restart| restart.saved_blocks > 0),
+            count(|restart| restart.unsaved_blocks > 0),
+            count(|restart| restart.interrupted.write),
+            count(|restart| restart.interrupted.sync),
+            count(|restart| restart.interrupted.map_update),
+        ];
+
+        assert!(
+            reached.iter().all(|&count| count > 20),
+            "{crash:?} {reached:?}"
+        );
+    }
+}
+
+#[test]
 fn same_seed_gives_the_same_run() {
     assert_eq!(run(4711), run(4711));
     assert_ne!(run(4711), run(4712));
 }
 
 #[test]
-fn failure_names_the_seed_and_the_time() {
-    let failure = run_with(4711, |_| |_, _| Step::default()).unwrap_err();
+fn failure_can_be_repeated_from_its_seed() {
+    let silent = |_, step: &mut Step| *step = Step::default();
 
-    assert_eq!(failure.seed, 4711);
+    let failure = failure_with(silent);
+    let (core, damage) = (Core::new(0), silent);
+    let repeated = run_with(failure.seed, &mut Damaged { core, damage });
+
+    assert!(matches!(failure.problem, Problem::NeverAnswered(_)));
     assert!(failure.at > Duration::ZERO);
-    assert_eq!(failure.problem, Problem::NeverAnswered(ReadId(0)));
+    assert_eq!(repeated, Err(failure));
 }
 
 #[test]
@@ -148,4 +217,111 @@ fn wrong_waiting_time_is_found() {
     });
 
     assert!(matches!(problem, Problem::WrongWait { .. }), "{problem:?}");
+}
+
+#[test]
+fn block_added_to_the_map_before_its_sync_is_found() {
+    let problem = problem_with(|input, step| {
+        if let Input::BlockWritten(block) = input {
+            step.actions.push(Action::AddToMap(vec![block]));
+        }
+    });
+
+    assert!(
+        matches!(problem, Problem::AddedToMapBeforeSync(_)),
+        "{problem:?}"
+    );
+}
+
+#[test]
+fn block_that_is_never_saved_is_found() {
+    let problem = problem_with(|_, step| {
+        step.actions
+            .retain(|action| !matches!(action, Action::WakeAt(_)));
+    });
+
+    assert!(matches!(problem, Problem::NeverSaved(_)), "{problem:?}");
+}
+
+#[test]
+fn run_that_never_ends_is_stopped() {
+    let problem = problem_with(|input, step| {
+        if input == Input::Woke {
+            step.actions.push(Action::WakeAt(Duration::ZERO));
+        }
+    });
+
+    assert_eq!(problem, Problem::NeverEnds);
+}
+
+#[test]
+fn second_sync_during_a_sync_is_found() {
+    let problem = problem_with(|_, step| {
+        if step.actions.contains(&Action::SyncData) {
+            step.actions.push(Action::SyncData);
+        }
+    });
+
+    assert_eq!(problem, Problem::TwoSyncsAtOnce);
+}
+
+struct ForgetsSavedBlocks(Core);
+
+impl Program for ForgetsSavedBlocks {
+    fn start(&mut self, image_size: u64, _saved: Vec<Block>) {
+        self.0.start(image_size, Vec::new());
+    }
+
+    fn handle(&mut self, now: Duration, input: Input) -> Step {
+        self.0.handle(now, input)
+    }
+}
+
+#[test]
+fn core_that_forgets_saved_blocks_is_found() {
+    let mut program = ForgetsSavedBlocks(Core::new(0));
+
+    let problem = (0..SEEDS)
+        .find_map(|seed| run_with(seed, &mut program).err())
+        .unwrap()
+        .problem;
+
+    assert!(matches!(problem, Problem::FetchedTwice(_)), "{problem:?}");
+}
+
+struct HidesFetchesUntilRestart {
+    core: Core,
+    starts: u64,
+}
+
+impl Program for HidesFetchesUntilRestart {
+    fn start(&mut self, image_size: u64, saved: Vec<Block>) {
+        self.starts += 1;
+        self.core.start(image_size, saved);
+    }
+
+    fn handle(&mut self, now: Duration, input: Input) -> Step {
+        let mut step = self.core.handle(now, input);
+        step.events.retain(|event| {
+            self.starts > 1 || !matches!(event.kind, EventKind::FetchRequested { .. })
+        });
+        step
+    }
+}
+
+#[test]
+fn fetch_event_that_is_missing_before_a_crash_is_found() {
+    let had_blocks = |run: &Report| {
+        run.restarts
+            .first()
+            .is_some_and(|restart| restart.saved_blocks > 0)
+    };
+    let seed = RUNS.iter().position(had_blocks).unwrap();
+    let (core, starts) = (Core::new(0), 0);
+
+    let failure =
+        run_with(seed as u64, &mut HidesFetchesUntilRestart { core, starts }).unwrap_err();
+
+    assert!(matches!(failure.problem, Problem::FetchNotReported(_)));
+    assert_eq!(failure.at, RUNS[seed].restarts[0].at);
 }
