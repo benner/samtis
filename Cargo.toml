@@ -1,8 +1,8 @@
-[package]
-name = "samtis"
+[workspace]
+members = ["crates/*"]
+resolver = "3"
+
+[workspace.package]
 version = "0.1.0"
 edition = "2024"
-description = "Use a remote disk image before it is downloaded"
 publish = false
-
-[dependencies]
