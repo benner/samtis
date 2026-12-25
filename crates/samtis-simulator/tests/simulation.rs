@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::sync::LazyLock;
 use std::time::Duration;
 
@@ -71,19 +72,32 @@ fn seeds_reach_shared_fetches_and_reads_of_blocks_that_are_here() {
 #[test]
 fn seeds_reach_several_saves_and_blocks_written_during_a_save() {
     let (mut runs_with_several_saves, mut written_during_save) = (0, 0);
+    let mut started_during_another_save = 0;
     for run in RUNS.iter() {
-        let (mut saves, mut saving) = (0, false);
+        let (mut saves, mut saving) = ([0; 3], BTreeSet::new());
         for event in &run.events {
             match event.kind {
-                EventKind::SaveStarted { .. } => (saves, saving) = (saves + 1, true),
-                EventKind::SaveFinished { .. } => saving = false,
-                EventKind::BlockWritten(_) if saving => written_during_save += 1,
+                EventKind::SaveStarted { image, .. } => {
+                    started_during_another_save += u64::from(!saving.is_empty());
+                    saves[image.0] += 1;
+                    saving.insert(image);
+                }
+                EventKind::SaveFinished { image, .. } => {
+                    saving.remove(&image);
+                }
+                EventKind::BlockWritten(block) if saving.contains(&block.image) => {
+                    written_during_save += 1;
+                }
                 _ => {}
             }
         }
-        runs_with_several_saves += u64::from(saves > 1);
+        runs_with_several_saves += u64::from(saves.iter().any(|&count| count > 1));
     }
 
+    assert!(
+        started_during_another_save > SEEDS / 5,
+        "{started_during_another_save}"
+    );
     assert!(
         runs_with_several_saves > SEEDS / 4,
         "{runs_with_several_saves}"
@@ -373,4 +387,17 @@ fn run_follows_the_given_conditions() {
     assert_eq!(fetched, [(arrival, EventKind::BlockFetched(numbered(1)))]);
     assert_eq!(report.restarts[0].at, Duration::from_secs(20));
     assert_eq!(report.restarts[0].saved_blocks, 1);
+}
+
+#[test]
+fn answer_reported_for_another_image_is_found() {
+    let problem = problem_with(|_, step| {
+        for event in &mut step.events {
+            if let EventKind::ReadAnswered { image, .. } = &mut event.kind {
+                image.0 += 1;
+            }
+        }
+    });
+
+    assert!(matches!(problem, Problem::WrongImage(_)), "{problem:?}");
 }

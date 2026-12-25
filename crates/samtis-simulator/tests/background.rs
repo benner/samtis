@@ -15,8 +15,12 @@ const BYTES_PER_SECOND: u64 = 3_000_000;
 const BLOCK_COUNT: u64 = 1_024;
 
 fn conditions(reads: Vec<PlannedRead>) -> Conditions {
+    conditions_with(1, reads)
+}
+
+fn conditions_with(image_count: u64, reads: Vec<PlannedRead>) -> Conditions {
     Conditions {
-        image_sizes: vec![BLOCK_COUNT * BLOCK_SIZE],
+        image_sizes: vec![BLOCK_COUNT / image_count * BLOCK_SIZE; image_count as usize],
         delay: DELAY,
         bytes_per_second: BYTES_PER_SECOND,
         in_background: true,
@@ -26,11 +30,15 @@ fn conditions(reads: Vec<PlannedRead>) -> Conditions {
 }
 
 fn scattered_reads(run: u64) -> Vec<PlannedRead> {
+    scattered_reads_of(1, run)
+}
+
+fn scattered_reads_of(image_count: u64, run: u64) -> Vec<PlannedRead> {
     (1..=100)
         .map(|read| PlannedRead {
             at: Duration::from_millis(read * 150 + run * 13),
-            image: IMAGE,
-            offset: (run * 97 + read * 611) % BLOCK_COUNT * BLOCK_SIZE,
+            image: ImageId((read % image_count) as usize),
+            offset: (run * 97 + read * 611) % (BLOCK_COUNT / image_count) * BLOCK_SIZE,
             length: BLOCK_SIZE,
         })
         .collect()
@@ -48,11 +56,10 @@ fn waits_for_the_line(report: &Report) -> Vec<Duration> {
         .collect()
 }
 
-#[test]
-fn urgent_read_waits_at_most_one_round_trip_and_a_second() {
+fn assert_waits_are_short(image_count: u64) {
     let mut waits: Vec<Duration> = (0..10)
         .flat_map(|run| {
-            let conditions = conditions(scattered_reads(run));
+            let conditions = conditions_with(image_count, scattered_reads_of(image_count, run));
             waits_for_the_line(&run_in(&conditions, run, &mut Core::new(&[])).unwrap())
         })
         .collect();
@@ -67,16 +74,30 @@ fn urgent_read_waits_at_most_one_round_trip_and_a_second() {
 }
 
 #[test]
-fn background_uses_nearly_the_whole_line() {
-    let report = run_in(&conditions(Vec::new()), 1, &mut Core::new(&[])).unwrap();
+fn urgent_read_waits_at_most_one_round_trip_and_a_second() {
+    assert_waits_are_short(1);
+}
 
-    let last_block = report
-        .events
-        .iter()
-        .rfind(|event| matches!(event.kind, EventKind::BlockFetched(_)))
-        .unwrap();
-    let full_speed = Duration::from_micros(BLOCK_COUNT * BLOCK_SIZE * 1_000_000 / BYTES_PER_SECOND);
-    assert!(last_block.at < full_speed.mul_f64(1.05), "{last_block:?}");
+#[test]
+fn urgent_read_waits_no_longer_with_two_images() {
+    assert_waits_are_short(2);
+}
+
+#[test]
+fn background_uses_nearly_the_whole_line() {
+    for image_count in [1, 2] {
+        let conditions = conditions_with(image_count, Vec::new());
+        let report = run_in(&conditions, 1, &mut Core::new(&[])).unwrap();
+
+        let last_block = report
+            .events
+            .iter()
+            .rfind(|event| matches!(event.kind, EventKind::BlockFetched(_)))
+            .unwrap();
+        let full_speed =
+            Duration::from_micros(BLOCK_COUNT * BLOCK_SIZE * 1_000_000 / BYTES_PER_SECOND);
+        assert!(last_block.at < full_speed.mul_f64(1.05), "{last_block:?}");
+    }
 }
 
 struct Damaged<Damage> {
@@ -163,4 +184,19 @@ fn background_that_stops_early_is_found() {
     });
 
     assert_eq!(problem, Problem::NeverFetched(numbered(2)));
+}
+
+#[test]
+fn second_image_before_the_first_is_found() {
+    let second_image = Block {
+        image: ImageId(1),
+        number: 0,
+    };
+    let problem = problem_in(&conditions_with(2, Vec::new()), |step| {
+        if let Some(Action::FetchInBackground { first, .. }) = step.actions.first_mut() {
+            *first = second_image;
+        }
+    });
+
+    assert_eq!(problem, Problem::BackgroundOutOfOrder(second_image));
 }

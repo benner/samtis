@@ -27,8 +27,10 @@ pub struct Conditions {
 
 impl Conditions {
     pub(crate) fn random(random: &mut Random) -> Self {
+        let image_count = random.number(1..=3);
+        let image_sizes = (0..image_count).map(|_| random.number(1..=20 * BLOCK_SIZE));
         let mut conditions = Self {
-            image_sizes: vec![random.number(1..=20 * BLOCK_SIZE)],
+            image_sizes: image_sizes.collect(),
             delay: random.microseconds(1_000..=60_000),
             bytes_per_second: random.number(1_000_000..=10_000_000),
             in_background: random.number(0..=1) == 1,
@@ -40,7 +42,7 @@ impl Conditions {
             let longest_pause = [1_500_000, 20_000][random.number(0..=4).min(1) as usize];
             at += random.microseconds(0..=longest_pause);
             let unit = [1, PAGE_SIZE][random.number(0..=1) as usize];
-            let image = ImageId(0);
+            let image = ImageId(random.number(0..=image_count - 1) as usize);
             conditions.reads.push(PlannedRead {
                 at,
                 image,

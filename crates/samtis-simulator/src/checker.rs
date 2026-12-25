@@ -20,6 +20,7 @@ pub enum Problem {
     FetchNotReported(Block),
     WrongBytes(ReadId),
     UnexpectedAnswer(ReadId),
+    WrongImage(ReadId),
     NeverAnswered(ReadId),
     AnswerNotReported(ReadId),
     AddedToMapBeforeSync(Block),
@@ -195,15 +196,27 @@ impl Checker {
                 self.reported_requests.extend(blocks);
                 Ok(())
             }
-            EventKind::ReadAnswered { read, waited, .. } => self.answer_reported(read, waited),
+            EventKind::ReadAnswered {
+                image,
+                read,
+                waited,
+            } => self.answer_reported(image, read, waited),
             _ => Ok(()),
         }
     }
 
-    fn answer_reported(&mut self, id: ReadId, reported: Waited) -> Result<(), Problem> {
+    fn answer_reported(
+        &mut self,
+        image: ImageId,
+        id: ReadId,
+        reported: Waited,
+    ) -> Result<(), Problem> {
         let unexpected = Problem::UnexpectedAnswer(id);
         let read = self.reads.get_mut(&id).ok_or(unexpected)?;
         let real = read.answered.ok_or(unexpected)?;
+        if read.image != image {
+            return Err(Problem::WrongImage(id));
+        }
         if reported != real {
             return Err(Problem::WrongWait {
                 read: id,
