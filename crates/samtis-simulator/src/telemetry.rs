@@ -42,6 +42,7 @@ pub(crate) struct Telemetry {
     lost_lines: BTreeMap<ImageId, LostLine>,
     attempts_without_a_block: BTreeMap<ImageId, (Duration, u32)>,
     requested: BTreeMap<Block, Duration>,
+    not_written: BTreeSet<Block>,
     in_background: BTreeSet<Block>,
     blocks_in_flight: u64,
     round_trip: Duration,
@@ -86,6 +87,7 @@ impl Telemetry {
                 Some(EventKind::BlockFetched(block))
             }
             Input::BlockWritten(block) => {
+                self.not_written.remove(&block);
                 self.blocks_in_flight -= u64::from(self.in_background.remove(&block));
                 Some(EventKind::BlockWritten(block))
             }
@@ -105,7 +107,7 @@ impl Telemetry {
             }
             Input::LineLost(image) => Some(self.line_lost(now, image)),
             Input::LineReady(image) => {
-                if self.requested.is_empty() {
+                if self.not_written.iter().all(|block| block.image == image) {
                     self.shortest_round_trip = None;
                 }
                 let restored = self.lost_lines.remove(&image);
@@ -150,6 +152,7 @@ impl Telemetry {
         let mut blocks = 0;
         for (block, _) in self.requested.extract_if(.., is_lost) {
             blocks += 1;
+            self.not_written.remove(&block);
             self.blocks_in_flight -= u64::from(self.in_background.remove(&block));
         }
         EventKind::LineLost { image, blocks }
@@ -158,12 +161,14 @@ impl Telemetry {
     pub(crate) fn action(&mut self, now: Duration, action: &Action) {
         match action {
             Action::Fetch(block) => {
+                self.not_written.insert(*block);
                 self.requested.insert(*block, now);
             }
             Action::FetchInBackground { first, count } => {
                 for number in first.number..first.number + count {
                     let block = Block { number, ..*first };
                     self.requested.insert(block, now);
+                    self.not_written.insert(block);
                     self.in_background.insert(block);
                 }
             }

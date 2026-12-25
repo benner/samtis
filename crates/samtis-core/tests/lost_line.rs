@@ -1,3 +1,4 @@
+use std::ops::Range;
 use std::time::Duration;
 
 use samtis_core::{Action, BLOCK_SIZE, Block, Core, EventKind, ImageId, Input, ReadId, Step};
@@ -254,4 +255,89 @@ fn line_that_lasted_a_minute_without_data_is_tried_again_soon() {
 
         assert_eq!(pause_after(&lost, at(1 + lasted)), pause);
     }
+}
+
+fn largest_request(steps: &[Step]) -> u64 {
+    let requests = steps.iter().flat_map(kinds).filter_map(|kind| match kind {
+        EventKind::BackgroundRequested {
+            blocks_in_flight, ..
+        } => Some(blocks_in_flight),
+        _ => None,
+    });
+    requests.max().unwrap()
+}
+
+fn download_fast(core: &mut Core, blocks: Range<u64>) -> (Duration, Range<u64>) {
+    let on_the_way = blocks.end;
+    let mut steps = vec![core.handle(at(0), Input::StartBackground)];
+    let mut now = at(0);
+    for number in blocks {
+        now += Duration::from_millis(10);
+        steps.push(core.handle(now, Input::BlockFetched(in_c(number))));
+        steps.push(core.handle(now, Input::BlockWritten(in_c(number))));
+    }
+    let requested = steps.iter().flat_map(background_blocks);
+    let last = requested.map(|(_, number)| number).max().unwrap();
+    (now, on_the_way..last + 1)
+}
+
+#[test]
+fn speed_is_measured_from_the_start_after_a_reconnect() {
+    let mut core = Core::new(&[4 * IMAGE_SIZE]);
+    let (mut now, _) = download_fast(&mut core, 0..70);
+    core.handle(now, Input::BlockFetched(in_c(70)));
+    core.handle(now, Input::LineLost(DISK_C));
+    now += at(1);
+
+    let mut steps = vec![reconnect(&mut core, now)];
+    for number in 71..=75 {
+        now += Duration::from_millis(100);
+        steps.push(core.handle(now, Input::BlockFetched(in_c(number))));
+        if number < 75 {
+            steps.push(core.handle(now, Input::BlockWritten(in_c(number))));
+        }
+    }
+
+    let average_bytes_per_second = 10 * BLOCK_SIZE;
+    let measured = EventKind::SpeedMeasured {
+        average_bytes_per_second,
+    };
+    let last = steps.pop().unwrap();
+    assert_eq!(largest_request(&steps), 4);
+    assert!(kinds(&last).contains(&measured));
+}
+
+#[test]
+fn reconnect_of_one_image_keeps_the_speed_of_a_busy_one() {
+    let mut core = Core::new(&[4 * IMAGE_SIZE, BLOCK_SIZE]);
+    core.handle(at(0), Input::LineLost(DISK_D));
+    let (now, on_the_way) = download_fast(&mut core, 0..100);
+    core.handle(at(1), Input::Woke);
+    for number in on_the_way.clone() {
+        core.handle(now, Input::BlockFetched(in_c(number)));
+    }
+
+    core.handle(now, Input::LineReady(DISK_D));
+    let steps: Vec<Step> = on_the_way
+        .map(|number| core.handle(now, Input::BlockWritten(in_c(number))))
+        .collect();
+
+    assert!(largest_request(&steps) > 40);
+}
+
+#[test]
+fn image_that_is_still_lost_does_not_keep_old_measurements() {
+    let mut core = Core::new(&[IMAGE_SIZE, IMAGE_SIZE]);
+    core.handle(at(0), Input::StartBackground);
+    core.handle(at(1), Input::BlockFetched(in_c(0)));
+    core.handle(at(1), read(1, DISK_C, 50));
+    core.handle(at(1), read(2, DISK_D, 50));
+    core.handle(at(1), Input::LineLost(DISK_D));
+    core.handle(at(1), Input::LineLost(DISK_C));
+    reconnect(&mut core, at(2));
+
+    let fetched = core.handle(at(5), Input::BlockFetched(in_c(50)));
+
+    let shortest = at(3);
+    assert!(kinds(&fetched).contains(&EventKind::RoundTripMeasured { shortest }));
 }

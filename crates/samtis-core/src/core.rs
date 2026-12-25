@@ -257,9 +257,11 @@ impl Core {
         let state = &mut self.images[image.0];
         let lost_line = state.lost_line.take().expect("the line was lost");
         state.trust = lost_line.restored(now, step);
-        let is_fetching = |block: &PendingBlock| block.stage == Stage::Fetching;
+        let is_busy_elsewhere = |(block, pending_block): (&Block, &PendingBlock)| {
+            block.image != image && pending_block.stage != Stage::WaitingForLine
+        };
         if let Some(background) = &mut self.background
-            && !self.pending_blocks.values().any(is_fetching)
+            && !self.pending_blocks.iter().any(is_busy_elsewhere)
         {
             background.forget_measurements(now);
         }
