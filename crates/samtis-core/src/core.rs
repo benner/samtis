@@ -179,6 +179,8 @@ impl Core {
             };
             if self.images.iter_mut().any(has_work) {
                 background.hold(now, step);
+            } else {
+                background.release(now, step);
             }
             return;
         }

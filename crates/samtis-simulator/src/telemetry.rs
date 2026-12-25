@@ -35,6 +35,12 @@ pub(crate) struct Line {
     pub(crate) blocks_are_missing: bool,
 }
 
+impl Line {
+    fn must_wait(self) -> bool {
+        self.read_waits && self.blocks_are_missing
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct Telemetry {
     fastest: u64,
@@ -226,11 +232,11 @@ impl Telemetry {
             }
             EventKind::BackgroundHeld => {
                 let is_new = self.held_since.replace(now).is_none();
-                is_new && line.read_waits && line.blocks_are_missing
+                is_new && line.must_wait()
             }
             EventKind::BackgroundReleased { held } => {
                 let real = self.held_since.take().map(|since| now - since);
-                real == Some(held) && !line.read_waits
+                real == Some(held) && !line.must_wait()
             }
             EventKind::RoundTripMeasured { shortest } => {
                 let previous = self.shortest_round_trip.replace(shortest);
@@ -264,7 +270,7 @@ impl Telemetry {
         if let Some(expected) = self.expected.first() {
             return Err(Problem::EventMissing(*expected));
         }
-        let must_be_held = self.background_started && line.read_waits && line.blocks_are_missing;
+        let must_be_held = self.background_started && line.must_wait();
         if must_be_held && self.held_since.is_none() {
             return Err(Problem::EventMissing(EventKind::BackgroundHeld));
         }
@@ -274,7 +280,7 @@ impl Telemetry {
                 return Err(Problem::WrongSaveSize(*image));
             }
         }
-        if self.held_since.is_some() && !line.read_waits {
+        if self.held_since.is_some() && !line.must_wait() {
             return Err(Problem::HeldTooLong);
         }
         Ok(())

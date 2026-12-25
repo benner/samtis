@@ -341,3 +341,14 @@ fn image_that_is_still_lost_does_not_keep_old_measurements() {
     let shortest = at(3);
     assert!(kinds(&fetched).contains(&EventKind::RoundTripMeasured { shortest }));
 }
+
+#[test]
+fn background_is_held_only_while_it_has_something_to_do() {
+    let mut core = Core::new(&[IMAGE_SIZE, BLOCK_SIZE]);
+    core.handle(at(0), read(1, DISK_D, 0));
+    core.handle(at(0), Input::StartBackground);
+
+    let lost = core.handle(at(1), Input::LineLost(DISK_C));
+
+    assert!(kinds(&lost).contains(&EventKind::BackgroundReleased { held: at(1) }));
+}
