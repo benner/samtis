@@ -1,0 +1,56 @@
+use std::time::Duration;
+
+use samtis_core::{BLOCK_SIZE, SAVE_INTERVAL};
+
+use crate::disk::Crash;
+use crate::random::Random;
+
+const PAGE_SIZE: u64 = 4096;
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PlannedRead {
+    pub at: Duration,
+    pub offset: u64,
+    pub length: u64,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Conditions {
+    pub image_size: u64,
+    pub delay: Duration,
+    pub bytes_per_second: u64,
+    pub in_background: bool,
+    pub reads: Vec<PlannedRead>,
+    pub crashes: Vec<(Duration, Crash)>,
+}
+
+impl Conditions {
+    pub(crate) fn random(random: &mut Random) -> Self {
+        let mut conditions = Self {
+            image_size: random.number(1..=20 * BLOCK_SIZE),
+            delay: random.microseconds(1_000..=60_000),
+            bytes_per_second: random.number(1_000_000..=10_000_000),
+            in_background: random.number(0..=1) == 1,
+            reads: Vec::new(),
+            crashes: Vec::new(),
+        };
+        let mut at = Duration::ZERO;
+        for _ in 0..random.number(1..=60) {
+            let longest_pause = [1_500_000, 20_000][random.number(0..=4).min(1) as usize];
+            at += random.microseconds(0..=longest_pause);
+            let unit = [1, PAGE_SIZE][random.number(0..=1) as usize];
+            conditions.reads.push(PlannedRead {
+                at,
+                offset: random.number(0..=conditions.image_size) / unit * unit,
+                length: random.number(0..=4 * BLOCK_SIZE) / unit * unit,
+            });
+        }
+        let end = at + SAVE_INTERVAL + SAVE_INTERVAL;
+        for _ in 0..random.number(0..=3) {
+            let at = random.microseconds(0..=end.as_micros() as u64);
+            let crash = [Crash::Kill, Crash::PowerLoss][random.number(0..=1) as usize];
+            conditions.crashes.push((at, crash));
+        }
+        conditions
+    }
+}

@@ -2,12 +2,17 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 use std::time::Duration;
 
-use samtis_core::{BLOCK_SIZE, Block, Event, EventKind, ReadId, Waited};
+use samtis_core::{BACKGROUND_WINDOW, BLOCK_SIZE, Block, Event, EventKind, ReadId, Waited};
+
+const SMALLEST_BACKGROUND_LIMIT: u64 = 256 * 1024;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Problem {
     FetchedTwice(Block),
     FetchedWithoutReader(Block),
+    BackgroundDuringRead(Block),
+    BackgroundOutOfOrder(Block),
+    TooMuchInBackground(Block),
     FetchNotReported(Block),
     WrongBytes(ReadId),
     UnexpectedAnswer(ReadId),
@@ -15,6 +20,7 @@ pub enum Problem {
     AnswerNotReported(ReadId),
     AddedToMapBeforeSync(Block),
     TwoSyncsAtOnce,
+    NeverFetched(Block),
     NeverSaved(Block),
     NeverEnds,
     WrongWait {
@@ -37,9 +43,21 @@ pub(crate) struct Checker {
     requested: BTreeSet<Block>,
     reported_requests: BTreeSet<Block>,
     fetched: BTreeMap<Block, Duration>,
+    urgent_on_the_way: BTreeSet<Block>,
+    background_on_the_way: BTreeSet<Block>,
+    background_limit: u64,
+    first_missing: u64,
 }
 
 impl Checker {
+    pub(crate) fn new(bytes_per_second: u64) -> Self {
+        let window = bytes_per_second * BACKGROUND_WINDOW.as_millis() as u64 / 1_000;
+        Self {
+            background_limit: SMALLEST_BACKGROUND_LIMIT.max(window + BLOCK_SIZE),
+            ..Self::default()
+        }
+    }
+
     pub(crate) fn read_arrived(&mut self, now: Duration, read: ReadId, bytes: Range<u64>) {
         self.reads.insert(
             read,
@@ -56,6 +74,7 @@ impl Checker {
         if !self.requested.insert(block) {
             return Err(Problem::FetchedTwice(block));
         }
+        self.urgent_on_the_way.insert(block);
         let wanted = self
             .reads
             .values()
@@ -68,15 +87,39 @@ impl Checker {
     }
 
     pub(crate) fn fetch_requested_in_background(&mut self, block: Block) -> Result<(), Problem> {
-        if self.requested.insert(block) {
-            Ok(())
-        } else {
-            Err(Problem::FetchedTwice(block))
+        if self.a_read_waits_for_the_line() {
+            return Err(Problem::BackgroundDuringRead(block));
         }
+        while self.requested.contains(&Block(self.first_missing)) {
+            self.first_missing += 1;
+        }
+        if !self.requested.insert(block) {
+            return Err(Problem::FetchedTwice(block));
+        }
+        if block.0 != self.first_missing {
+            return Err(Problem::BackgroundOutOfOrder(block));
+        }
+        self.background_on_the_way.insert(block);
+        if self.background_on_the_way.len() as u64 * BLOCK_SIZE > self.background_limit {
+            return Err(Problem::TooMuchInBackground(block));
+        }
+        Ok(())
+    }
+
+    fn a_read_waits_for_the_line(&self) -> bool {
+        let on_the_way = |block| {
+            self.urgent_on_the_way.contains(&block) || self.background_on_the_way.contains(&block)
+        };
+        self.reads
+            .values()
+            .filter(|read| read.answered.is_none())
+            .any(|read| blocks(&read.bytes).map(Block).any(on_the_way))
     }
 
     pub(crate) fn block_fetched(&mut self, now: Duration, block: Block) {
         self.fetched.insert(block, now);
+        self.urgent_on_the_way.remove(&block);
+        self.background_on_the_way.remove(&block);
     }
 
     pub(crate) fn read_answered(
@@ -151,13 +194,24 @@ impl Checker {
         self.reads.retain(|_, read| read.answered.is_some());
         self.everything_is_reported()?;
         self.fetched.clear();
+        self.urgent_on_the_way.clear();
+        self.background_on_the_way.clear();
+        self.first_missing = 0;
         self.requested.clone_from(map);
         self.reported_requests.clone_from(map);
         Ok(())
     }
 
-    pub(crate) fn finished(&self, map: &BTreeSet<Block>) -> Result<(), Problem> {
+    pub(crate) fn finished(
+        &self,
+        map: &BTreeSet<Block>,
+        background_blocks: u64,
+    ) -> Result<(), Problem> {
         self.everything_is_reported()?;
+        let mut wanted = (0..background_blocks).map(Block);
+        if let Some(block) = wanted.find(|block| !self.requested.contains(block)) {
+            return Err(Problem::NeverFetched(block));
+        }
         if let Some(block) = self.requested.difference(map).next() {
             return Err(Problem::NeverSaved(*block));
         }
