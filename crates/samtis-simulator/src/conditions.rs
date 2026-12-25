@@ -15,6 +15,13 @@ pub struct PlannedRead {
     pub length: u64,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Cut {
+    pub at: Duration,
+    pub image: ImageId,
+    pub lasts: Duration,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Conditions {
     pub image_sizes: Vec<u64>,
@@ -26,6 +33,7 @@ pub struct Conditions {
     pub in_background: bool,
     pub reads: Vec<PlannedRead>,
     pub crashes: Vec<(Duration, Crash)>,
+    pub cuts: Vec<Cut>,
 }
 
 impl Conditions {
@@ -50,6 +58,7 @@ impl Conditions {
             in_background: random.number(0..=1) == 1,
             reads: Vec::new(),
             crashes: Vec::new(),
+            cuts: Vec::new(),
         };
         let mut at = Duration::ZERO;
         for _ in 0..random.number(1..=60) {
@@ -70,6 +79,14 @@ impl Conditions {
             let at = random.microseconds(0..=end.as_micros() as u64);
             let crash = [Crash::Kill, Crash::PowerLoss][random.number(0..=1) as usize];
             conditions.crashes.push((at, crash));
+        }
+        for _ in 0..random.number(0..=2) {
+            let longest_cut = [200_000_000, 3_000_000][random.number(0..=4).min(1) as usize];
+            conditions.cuts.push(Cut {
+                at: random.microseconds(0..=end.as_micros() as u64),
+                image: ImageId(random.number(0..=image_count - 1) as usize),
+                lasts: random.microseconds(0..=longest_cut),
+            });
         }
         conditions
     }

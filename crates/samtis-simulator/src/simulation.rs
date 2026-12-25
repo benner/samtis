@@ -1,10 +1,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
-use samtis_core::{Action, Block, Core, Event, Input, ReadId, Step};
+use samtis_core::{Action, Block, Core, Event, ImageId, Input, ReadId, Step};
 
 use crate::checker::{Checker, Problem};
-use crate::conditions::Conditions;
+use crate::conditions::{Conditions, Cut};
 use crate::disk::{Crash, Interrupted};
 use crate::image::Image;
 use crate::program::Program;
@@ -38,6 +38,20 @@ pub struct Report {
 enum Happening {
     Input(Input),
     Crash(Crash),
+    Cut(Cut),
+}
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum Connection {
+    Ready,
+    Lost,
+    Connecting,
+}
+
+#[derive(Clone, Copy)]
+struct Server {
+    connection: Connection,
+    away_until: Duration,
 }
 
 struct Pipe {
@@ -63,6 +77,7 @@ struct World {
     now: Duration,
     random: Random,
     images: Vec<Image>,
+    servers: Vec<Server>,
     line: Pipe,
     disk: Pipe,
     schedule: BTreeMap<(Duration, u64), Happening>,
@@ -83,6 +98,13 @@ impl World {
                 .iter()
                 .map(|&size| Image::new(size, &mut random))
                 .collect(),
+            servers: vec![
+                Server {
+                    connection: Connection::Ready,
+                    away_until: Duration::ZERO,
+                };
+                sizes.len()
+            ],
             line: Pipe {
                 delay: conditions.delay,
                 bytes_per_second: conditions.bytes_per_second,
@@ -116,6 +138,9 @@ impl World {
         for &(at, crash) in &conditions.crashes {
             world.schedule_happening(at, Happening::Crash(crash));
         }
+        for &cut in &conditions.cuts {
+            world.schedule_happening(cut.at, Happening::Cut(cut));
+        }
         world
     }
 
@@ -147,7 +172,7 @@ impl World {
         Some(happening)
     }
 
-    fn apply(&mut self, input: Input) {
+    fn apply(&mut self, input: Input) -> Result<(), Problem> {
         self.telemetry.input(self.now, input);
         match input {
             Input::ReadArrived {
@@ -168,8 +193,46 @@ impl World {
             }
             Input::DataSynced(image) => self.images[image.0].disk.finish_sync(),
             Input::AddedToMap(image) => self.images[image.0].disk.finish_adding_to_map(),
+            Input::LineLost(image) => {
+                self.servers[image.0].connection = Connection::Lost;
+                self.checker.line_lost(image)?;
+            }
+            Input::LineReady(image) => {
+                self.servers[image.0].connection = Connection::Ready;
+                self.checker.line_ready(image);
+            }
             Input::StartBackground | Input::Woke => {}
         }
+        Ok(())
+    }
+
+    fn cut(&mut self, cut: Cut) -> Option<Input> {
+        let server = &mut self.servers[cut.image.0];
+        server.away_until = server.away_until.max(self.now + cut.lasts);
+        if server.connection == Connection::Lost {
+            return None;
+        }
+        self.schedule.retain(|_, happening| match happening {
+            Happening::Input(Input::BlockFetched(block)) => block.image != cut.image,
+            Happening::Input(Input::LineLost(image) | Input::LineReady(image)) => {
+                *image != cut.image
+            }
+            _ => true,
+        });
+        Some(Input::LineLost(cut.image))
+    }
+
+    fn connect(&mut self, image: ImageId) -> Result<(), Problem> {
+        let server = &mut self.servers[image.0];
+        if server.connection != Connection::Lost {
+            return Err(Problem::UnexpectedConnect(image));
+        }
+        server.connection = Connection::Connecting;
+        let finished = self.now + self.line.delay;
+        let is_away = finished < server.away_until;
+        let result = [Input::LineReady(image), Input::LineLost(image)][usize::from(is_away)];
+        self.schedule(finished, result);
+        Ok(())
     }
 
     fn crash(&mut self, crash: Crash, program: &mut dyn Program) -> Result<(), Problem> {
@@ -187,7 +250,9 @@ impl World {
         self.schedule.retain(|_, happening| {
             matches!(
                 happening,
-                Happening::Crash(_) | Happening::Input(Input::ReadArrived { .. })
+                Happening::Crash(_)
+                    | Happening::Cut(_)
+                    | Happening::Input(Input::ReadArrived { .. })
             )
         });
         self.line.busy_until = self.now;
@@ -208,6 +273,18 @@ impl World {
         program.start(&sizes, self.map().into_iter().collect());
         if self.in_background {
             self.schedule(self.now, Input::StartBackground);
+        }
+        for position in 0..self.servers.len() {
+            let server = &mut self.servers[position];
+            server.connection = Connection::Ready;
+            if server.away_until > self.now {
+                let cut = Cut {
+                    at: self.now,
+                    image: ImageId(position),
+                    lasts: server.away_until - self.now,
+                };
+                self.schedule_happening(cut.at, Happening::Cut(cut));
+            }
         }
     }
 
@@ -244,6 +321,7 @@ impl World {
                     let written = self.now + self.random.microseconds(0..=1_000_000);
                     self.schedule(written, Input::AddedToMap(image));
                 }
+                Action::Connect(image) => self.connect(image)?,
                 Action::WakeAt(time) => self.schedule(time.max(self.now), Input::Woke),
                 Action::Answer(read) => {
                     self.checker.read_answered(self.now, read, &self.images)?;
@@ -270,13 +348,20 @@ impl World {
         }
     }
 
+    fn give(&mut self, input: Input, program: &mut dyn Program) -> Result<(), Problem> {
+        self.apply(input)?;
+        self.follow(program.handle(self.now, input))
+    }
+
     fn play(&mut self, program: &mut dyn Program) -> Result<(), Problem> {
         self.start(program);
         for _ in 0..STEP_LIMIT {
             match self.next() {
-                Some(Happening::Input(input)) => {
-                    self.apply(input);
-                    self.follow(program.handle(self.now, input))?;
+                Some(Happening::Input(input)) => self.give(input, program)?,
+                Some(Happening::Cut(cut)) => {
+                    if let Some(input) = self.cut(cut) {
+                        self.give(input, program)?;
+                    }
                 }
                 Some(Happening::Crash(crash)) => self.crash(crash, program)?,
                 None => return self.checker.finished(&self.map(), self.in_background),

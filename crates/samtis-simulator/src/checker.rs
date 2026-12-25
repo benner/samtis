@@ -16,6 +16,9 @@ const SMALLEST_BACKGROUND_LIMIT: u64 = 256 * 1024;
 pub enum Problem {
     FetchedTwice(Block),
     FetchedWithoutReader(Block),
+    FetchedWithoutLine(Block),
+    UnexpectedConnect(ImageId),
+    NeverConnected(ImageId),
     WrittenWithoutFetch(Block),
     BackgroundDuringRead(Block),
     BackgroundOutOfOrder(Block),
@@ -61,9 +64,15 @@ impl Read {
     }
 }
 
+struct Progress {
+    block_count: u64,
+    first_missing: u64,
+    is_lost: bool,
+}
+
 #[derive(Default)]
 pub(crate) struct Checker {
-    all_blocks: Vec<Block>,
+    images: Vec<Progress>,
     reads: BTreeMap<ReadId, Read>,
     requested: BTreeSet<Block>,
     reported_requests: BTreeSet<Block>,
@@ -72,7 +81,6 @@ pub(crate) struct Checker {
     not_written: BTreeSet<Block>,
     background_not_written: BTreeSet<Block>,
     background_limit: u64,
-    first_missing: usize,
 }
 
 impl Checker {
@@ -80,16 +88,13 @@ impl Checker {
         let round_trip = conditions.delay + conditions.longest_extra_delay;
         let window = (BACKGROUND_WINDOW + round_trip).as_micros() as u64;
         let window_bytes = conditions.fastest_measured_speed() * window / 1_000_000;
-        let all_blocks = conditions
-            .image_sizes
-            .iter()
-            .enumerate()
-            .flat_map(|(position, size)| {
-                let image = ImageId(position);
-                (0..size.div_ceil(BLOCK_SIZE)).map(move |number| Block { image, number })
-            });
+        let images = conditions.image_sizes.iter().map(|size| Progress {
+            block_count: size.div_ceil(BLOCK_SIZE),
+            first_missing: 0,
+            is_lost: false,
+        });
         Self {
-            all_blocks: all_blocks.collect(),
+            images: images.collect(),
             background_limit: SMALLEST_BACKGROUND_LIMIT.max(window_bytes + 3 * BLOCK_SIZE),
             ..Self::default()
         }
@@ -115,6 +120,9 @@ impl Checker {
     }
 
     pub(crate) fn fetch_requested(&mut self, block: Block) -> Result<(), Problem> {
+        if self.images[block.image.0].is_lost {
+            return Err(Problem::FetchedWithoutLine(block));
+        }
         if !self.requested.insert(block) {
             return Err(Problem::FetchedTwice(block));
         }
@@ -130,14 +138,17 @@ impl Checker {
     }
 
     pub(crate) fn fetch_requested_in_background(&mut self, block: Block) -> Result<(), Problem> {
+        if self.images[block.image.0].is_lost {
+            return Err(Problem::FetchedWithoutLine(block));
+        }
         if self.a_read_waits_for_the_line() {
             return Err(Problem::BackgroundDuringRead(block));
         }
-        self.find_first_missing();
+        let first_missing = self.first_missing();
         if !self.requested.insert(block) {
             return Err(Problem::FetchedTwice(block));
         }
-        if self.all_blocks.get(self.first_missing) != Some(&block) {
+        if first_missing != Some(block) {
             return Err(Problem::BackgroundOutOfOrder(block));
         }
         self.background_not_written.insert(block);
@@ -148,17 +159,26 @@ impl Checker {
     }
 
     pub(crate) fn line(&mut self) -> Line {
-        self.find_first_missing();
         Line {
             read_waits: self.a_read_waits_for_the_line(),
-            blocks_are_missing: self.first_missing < self.all_blocks.len(),
+            blocks_are_missing: self.first_missing().is_some(),
         }
     }
 
-    fn find_first_missing(&mut self) {
-        let later_blocks = self.all_blocks[self.first_missing..].iter();
-        let already_requested = |block: &&Block| self.requested.contains(block);
-        self.first_missing += later_blocks.take_while(already_requested).count();
+    fn first_missing(&mut self) -> Option<Block> {
+        for (position, progress) in self.images.iter_mut().enumerate() {
+            while !progress.is_lost && progress.first_missing < progress.block_count {
+                let block = Block {
+                    image: ImageId(position),
+                    number: progress.first_missing,
+                };
+                if !self.requested.contains(&block) {
+                    return Some(block);
+                }
+                progress.first_missing += 1;
+            }
+        }
+        None
     }
 
     fn a_read_waits_for_the_line(&self) -> bool {
@@ -166,8 +186,32 @@ impl Checker {
             |block| !self.saved_at_start.contains(&block) && !self.fetched.contains_key(&block);
         self.reads
             .values()
-            .filter(|read| read.answered.is_none())
+            .filter(|read| read.answered.is_none() && !self.images[read.image.0].is_lost)
             .any(|read| read.blocks().any(is_missing))
+    }
+
+    pub(crate) fn line_lost(&mut self, image: ImageId) -> Result<(), Problem> {
+        let on_the_way = |block: &&Block| {
+            block.image == image
+                && !self.fetched.contains_key(block)
+                && !self.saved_at_start.contains(block)
+        };
+        let lost: Vec<Block> = self.requested.iter().filter(on_the_way).copied().collect();
+        for block in lost {
+            if !self.reported_requests.remove(&block) {
+                return Err(Problem::FetchNotReported(block));
+            }
+            self.requested.remove(&block);
+            self.background_not_written.remove(&block);
+        }
+        let progress = &mut self.images[image.0];
+        progress.first_missing = 0;
+        progress.is_lost = true;
+        Ok(())
+    }
+
+    pub(crate) fn line_ready(&mut self, image: ImageId) {
+        self.images[image.0].is_lost = false;
     }
 
     pub(crate) fn block_fetched(&mut self, now: Duration, block: Block) {
@@ -229,7 +273,9 @@ impl Checker {
                 is_true.then_some(()).ok_or(wrong)
             }
             EventKind::FetchShared { block, read } => {
-                let is_true = self.read_needs(read, block) && self.requested.contains(&block);
+                let is_shared = self.requested.contains(&block)
+                    || self.images[block.image.0].is_lost && self.another_read_waits(read, block);
+                let is_true = self.read_needs(read, block) && is_shared;
                 is_true.then_some(()).ok_or(wrong)
             }
             EventKind::BackgroundRequested { first, count, .. } => {
@@ -247,6 +293,12 @@ impl Checker {
             } => self.answer_reported(image, read, waited),
             _ => Ok(()),
         }
+    }
+
+    fn another_read_waits(&self, id: ReadId, block: Block) -> bool {
+        self.reads
+            .iter()
+            .any(|(&other, read)| other != id && read.answered.is_none() && read.needs(block))
     }
 
     fn read_needs(&self, id: ReadId, block: Block) -> bool {
@@ -288,21 +340,26 @@ impl Checker {
         self.saved_at_start.clone_from(map);
         self.not_written.clear();
         self.background_not_written.clear();
-        self.first_missing = 0;
+        for progress in &mut self.images {
+            progress.first_missing = 0;
+            progress.is_lost = false;
+        }
         self.requested.clone_from(map);
         self.reported_requests.clone_from(map);
         Ok(())
     }
 
     pub(crate) fn finished(
-        &self,
+        &mut self,
         map: &BTreeSet<Block>,
         in_background: bool,
     ) -> Result<(), Problem> {
         self.everything_is_reported()?;
-        let missing = |block: &&Block| in_background && !self.requested.contains(block);
-        if let Some(block) = self.all_blocks.iter().find(missing) {
-            return Err(Problem::NeverFetched(*block));
+        if let Some(position) = self.images.iter().position(|progress| progress.is_lost) {
+            return Err(Problem::NeverConnected(ImageId(position)));
+        }
+        if in_background && let Some(block) = self.first_missing() {
+            return Err(Problem::NeverFetched(block));
         }
         if let Some(block) = self.requested.difference(map).next() {
             return Err(Problem::NeverSaved(*block));

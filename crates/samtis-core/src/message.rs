@@ -26,6 +26,8 @@ pub enum Input {
     BlockWritten(Block),
     DataSynced(ImageId),
     AddedToMap(ImageId),
+    LineLost(ImageId),
+    LineReady(ImageId),
     Woke,
 }
 
@@ -38,6 +40,7 @@ pub enum Action {
     SyncData(ImageId),
     AddToMap { image: ImageId, blocks: Vec<Block> },
     WakeAt(Duration),
+    Connect(ImageId),
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -76,6 +79,23 @@ pub enum EventKind {
     BackgroundHeld,
     BackgroundReleased {
         held: Duration,
+    },
+    LineLost {
+        image: ImageId,
+        blocks: u64,
+    },
+    ConnectStarted {
+        image: ImageId,
+        attempt: u32,
+    },
+    ConnectFailed {
+        image: ImageId,
+        pause: Duration,
+    },
+    LineRestored {
+        image: ImageId,
+        lost_for: Duration,
+        attempts: u32,
     },
     RoundTripMeasured {
         shortest: Duration,

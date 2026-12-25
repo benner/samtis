@@ -5,10 +5,12 @@ use core::time::Duration;
 
 use crate::background::Background;
 use crate::image::Image;
+use crate::lost_line::LostLine;
 use crate::{Action, Block, EventKind, ImageId, Input, ReadId, Step, Waited};
 
 #[derive(Debug, Eq, PartialEq)]
 enum Stage {
+    WaitingForLine,
     Fetching,
     Writing,
 }
@@ -85,9 +87,14 @@ impl Core {
             Input::BlockWritten(block) => self.block_written(now, block, &mut step),
             Input::DataSynced(image) => self.images[image.0].saver.data_synced(now, &mut step),
             Input::AddedToMap(image) => self.images[image.0].saver.added_to_map(now, &mut step),
+            Input::LineLost(image) => self.line_lost(now, image, &mut step),
+            Input::LineReady(image) => self.line_ready(now, image, &mut step),
             Input::Woke => {
                 for image in &mut self.images {
                     image.saver.start_if_due(now, &mut step);
+                    if let Some(lost_line) = &mut image.lost_line {
+                        lost_line.connect_if_due(now, &mut step);
+                    }
                 }
             }
         }
@@ -128,23 +135,30 @@ impl Core {
             if let Some(pending_block) = self.pending_blocks.get_mut(&block) {
                 pending_block.readers.push(read);
                 match pending_block.stage {
-                    Stage::Fetching => pending_read.fetching += 1,
+                    Stage::WaitingForLine | Stage::Fetching => pending_read.fetching += 1,
                     Stage::Writing => pending_read.writing += 1,
                 }
                 step.report(now, EventKind::FetchShared { block, read });
             } else {
+                let is_lost = self.images[image.0].lost_line.is_some();
                 self.pending_blocks.insert(
                     block,
                     PendingBlock {
-                        stage: Stage::Fetching,
+                        stage: if is_lost {
+                            Stage::WaitingForLine
+                        } else {
+                            Stage::Fetching
+                        },
                         in_background: false,
                         requested: now,
                         readers: vec![read],
                     },
                 );
                 pending_read.fetching += 1;
-                step.actions.push(Action::Fetch(block));
-                step.report(now, EventKind::FetchRequested { block, read });
+                if !is_lost {
+                    step.actions.push(Action::Fetch(block));
+                    step.report(now, EventKind::FetchRequested { block, read });
+                }
             }
         }
         let previous = self.pending_reads.insert(read, pending_read);
@@ -156,9 +170,13 @@ impl Core {
         let Some(background) = &mut self.background else {
             return;
         };
-        if self.pending_reads.values().any(|read| read.fetching > 0) {
+        let has_line = |image: ImageId| self.images[image.0].lost_line.is_none();
+        let waits_for_line = |read: &PendingRead| read.fetching > 0 && has_line(read.image);
+        if self.pending_reads.values().any(waits_for_line) {
             let is_pending = |block: &Block| self.pending_blocks.contains_key(block);
-            let has_work = |image: &mut Image| image.has_background_work(is_pending);
+            let has_work = |image: &mut Image| {
+                image.lost_line.is_none() && image.has_background_work(is_pending)
+            };
             if self.images.iter_mut().any(has_work) {
                 background.hold(now, step);
             }
@@ -166,6 +184,9 @@ impl Core {
         }
         background.release(now, step);
         for (position, image) in self.images.iter_mut().enumerate() {
+            if image.lost_line.is_some() {
+                continue;
+            }
             let block_count = image.block_count();
             let numbered = |number| Block {
                 image: ImageId(position),
@@ -204,6 +225,54 @@ impl Core {
         }
     }
 
+    fn line_lost(&mut self, now: Duration, image: ImageId, step: &mut Step) {
+        let state = &mut self.images[image.0];
+        if let Some(lost_line) = &mut state.lost_line {
+            lost_line.connect_failed(now, step);
+            return;
+        }
+        let (mut blocks, mut background_blocks) = (0, 0);
+        self.pending_blocks.retain(|block, pending_block| {
+            if block.image != image || pending_block.stage != Stage::Fetching {
+                return true;
+            }
+            blocks += 1;
+            background_blocks += u64::from(pending_block.in_background);
+            pending_block.in_background = false;
+            pending_block.stage = Stage::WaitingForLine;
+            let is_wanted = !pending_block.readers.is_empty();
+            if !is_wanted {
+                state.next_in_background = state.next_in_background.min(block.number);
+            }
+            is_wanted
+        });
+        if let Some(background) = &mut self.background {
+            background.make_room(background_blocks);
+        }
+        step.report(now, EventKind::LineLost { image, blocks });
+        state.lost_line = Some(LostLine::new(now, image, step));
+    }
+
+    fn line_ready(&mut self, now: Duration, image: ImageId, step: &mut Step) {
+        let lost_line = self.images[image.0].lost_line.take();
+        lost_line.expect("the line was lost").restored(now, step);
+        let is_fetching = |block: &PendingBlock| block.stage == Stage::Fetching;
+        if let Some(background) = &mut self.background
+            && !self.pending_blocks.values().any(is_fetching)
+        {
+            background.forget_measurements(now);
+        }
+        for (&block, pending_block) in &mut self.pending_blocks {
+            if block.image == image && pending_block.stage == Stage::WaitingForLine {
+                pending_block.stage = Stage::Fetching;
+                pending_block.requested = now;
+                let read = pending_block.readers[0];
+                step.actions.push(Action::Fetch(block));
+                step.report(now, EventKind::FetchRequested { block, read });
+            }
+        }
+    }
+
     fn block_fetched(&mut self, now: Duration, block: Block, step: &mut Step) {
         let pending_block = self
             .pending_blocks
@@ -234,7 +303,7 @@ impl Core {
         if let Some(background) = &mut self.background
             && pending_block.in_background
         {
-            background.block_written();
+            background.make_room(1);
         }
         self.images[block.image.0].here.insert(block);
         step.report(now, EventKind::BlockWritten(block));

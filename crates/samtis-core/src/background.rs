@@ -106,8 +106,16 @@ impl Background {
         );
     }
 
-    pub(crate) fn block_written(&mut self) {
-        self.blocks_in_flight -= 1;
+    pub(crate) fn make_room(&mut self, blocks: u64) {
+        self.blocks_in_flight -= blocks;
+    }
+
+    pub(crate) fn forget_measurements(&mut self, now: Duration) {
+        self.average_bytes_per_second = None;
+        self.shortest_round_trip = None;
+        self.measured_until = now;
+        self.measured_time = Duration::ZERO;
+        self.measured_bytes = 0;
     }
 
     fn window_blocks(&self) -> u64 {

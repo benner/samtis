@@ -31,6 +31,7 @@ fn conditions_with(image_count: u64, reads: Vec<PlannedRead>) -> Conditions {
         in_background: true,
         reads,
         crashes: Vec::new(),
+        cuts: Vec::new(),
     }
 }
 

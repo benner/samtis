@@ -4,7 +4,8 @@ use std::thread;
 use std::time::Duration;
 
 use samtis_core::{
-    Action, BLOCK_SIZE, Block, Core, Event, EventKind, ImageId, Input, ReadId, Step,
+    Action, BLOCK_SIZE, Block, Core, Event, EventKind, ImageId, Input, LONGEST_CONNECT_PAUSE,
+    ReadId, Step,
 };
 use samtis_simulator::{
     Conditions, Crash, Failure, PlannedRead, Problem, Program, Report, Restart, run, run_in,
@@ -175,6 +176,38 @@ fn seeds_reach_large_images_with_crashes_and_blocks_out_of_order() {
     assert!(reached.iter().all(|&count| count > 10), "{reached:?}");
     assert!(measured_runs > SEEDS / 10, "{measured_runs}");
     assert!(out_of_order_runs > SEEDS / 50, "{out_of_order_runs}");
+}
+
+#[test]
+fn seeds_reach_lost_lines_at_every_moment() {
+    let mut reached = [0; 5];
+    for run in RUNS.iter() {
+        let mut lost = BTreeSet::new();
+        for event in &run.events {
+            match event.kind {
+                EventKind::LineLost { image, blocks } => {
+                    lost.insert(image);
+                    reached[0] += u64::from(blocks > 0);
+                }
+                EventKind::ConnectFailed { pause, .. } => {
+                    reached[1] += u64::from(pause == LONGEST_CONNECT_PAUSE);
+                }
+                EventKind::LineRestored { image, .. } => {
+                    lost.remove(&image);
+                    reached[2] += 1;
+                }
+                EventKind::BackgroundRequested { .. } => {
+                    reached[3] += u64::from(!lost.is_empty());
+                }
+                EventKind::ReadAnswered { image, .. } => {
+                    reached[4] += u64::from(lost.contains(&image));
+                }
+                _ => {}
+            }
+        }
+    }
+
+    assert!(reached.iter().all(|&count| count > 20), "{reached:?}");
 }
 
 #[test]
@@ -427,6 +460,7 @@ fn run_follows_the_given_conditions() {
             length: BLOCK_SIZE,
         }],
         crashes: vec![(Duration::from_secs(20), Crash::Kill)],
+        cuts: Vec::new(),
     };
 
     let report = run_in(&conditions, 1, &mut Core::new(&[])).unwrap();
@@ -662,6 +696,7 @@ fn one_image(reads: &[(u64, u64, u64)], crash: Option<(u64, Crash)>) -> Conditio
         in_background: false,
         reads: reads.collect(),
         crashes: crashes.collect(),
+        cuts: Vec::new(),
     }
 }
 

@@ -6,6 +6,7 @@ mod background;
 mod block_set;
 mod core;
 mod image;
+mod lost_line;
 mod message;
 mod saver;
 
@@ -16,5 +17,6 @@ pub use crate::message::{Action, Block, Event, EventKind, ImageId, Input, ReadId
 
 pub const BLOCK_SIZE: u64 = 64 * 1024;
 pub const BACKGROUND_WINDOW: Duration = Duration::from_millis(500);
+pub const LONGEST_CONNECT_PAUSE: Duration = Duration::from_secs(60);
 pub const SAVE_INTERVAL: Duration = Duration::from_secs(2);
 pub const SAVE_SIZE: u64 = 64 * 1024 * 1024;

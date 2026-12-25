@@ -1,0 +1,201 @@
+use std::time::Duration;
+
+use samtis_core::{Action, BLOCK_SIZE, Block, Core, EventKind, ImageId, Input, ReadId, Step};
+
+const DISK_C: ImageId = ImageId(0);
+const DISK_D: ImageId = ImageId(1);
+const IMAGE_SIZE: u64 = 100 * BLOCK_SIZE;
+
+fn at(seconds: u64) -> Duration {
+    Duration::from_secs(seconds)
+}
+
+fn in_c(number: u64) -> Block {
+    let image = DISK_C;
+    Block { image, number }
+}
+
+fn read(read: u64, image: ImageId, number: u64) -> Input {
+    Input::ReadArrived {
+        image,
+        read: ReadId(read),
+        offset: number * BLOCK_SIZE,
+        length: BLOCK_SIZE,
+    }
+}
+
+fn kinds(step: &Step) -> Vec<EventKind> {
+    step.events.iter().map(|event| event.kind).collect()
+}
+
+fn background_blocks(step: &Step) -> Vec<(ImageId, u64)> {
+    let pieces = step.actions.iter().filter_map(|action| match action {
+        Action::FetchInBackground { first, count } => Some((first, count)),
+        _ => None,
+    });
+    pieces
+        .flat_map(|(first, count)| (0..*count).map(|more| (first.image, first.number + more)))
+        .collect()
+}
+
+fn reconnect(core: &mut Core, now: Duration) -> Step {
+    let woke = core.handle(now, Input::Woke);
+    assert!(woke.actions.contains(&Action::Connect(DISK_C)));
+    core.handle(now, Input::LineReady(DISK_C))
+}
+
+#[test]
+fn only_blocks_that_were_on_the_way_are_requested_again() {
+    let mut core = Core::new(&[IMAGE_SIZE]);
+    core.handle(at(0), read(1, DISK_C, 7));
+    core.handle(at(0), read(2, DISK_C, 8));
+    core.handle(at(0), Input::BlockFetched(in_c(7)));
+
+    let lost = core.handle(at(10), Input::LineLost(DISK_C));
+    core.handle(at(10), Input::BlockWritten(in_c(7)));
+    let ready = reconnect(&mut core, at(11));
+
+    let (image, blocks) = (DISK_C, 1);
+    assert_eq!(lost.actions, [Action::WakeAt(at(11))]);
+    assert_eq!(kinds(&lost), [EventKind::LineLost { image, blocks }]);
+    assert_eq!(ready.actions, [Action::Fetch(in_c(8))]);
+    assert_eq!(
+        kinds(&ready),
+        [
+            EventKind::LineRestored {
+                image,
+                lost_for: at(1),
+                attempts: 1
+            },
+            EventKind::FetchRequested {
+                block: in_c(8),
+                read: ReadId(2)
+            },
+        ]
+    );
+}
+
+#[test]
+fn pauses_between_tries_grow_to_one_minute() {
+    let mut core = Core::new(&[IMAGE_SIZE]);
+    let mut now = at(0);
+    core.handle(now, Input::LineLost(DISK_C));
+    now += at(1);
+
+    let pauses: Vec<u64> = (1..=8)
+        .map(|attempt| {
+            let early = core.handle(now - Duration::from_nanos(1), Input::Woke);
+            let due = core.handle(now, Input::Woke);
+            let again = core.handle(now, Input::Woke);
+            let failed = core.handle(now, Input::LineLost(DISK_C));
+
+            let image = DISK_C;
+            assert_eq!(early, Step::default());
+            assert_eq!(due.actions, [Action::Connect(DISK_C)]);
+            assert_eq!(kinds(&due), [EventKind::ConnectStarted { image, attempt }]);
+            assert_eq!(again, Step::default());
+            let [EventKind::ConnectFailed { pause, .. }] = kinds(&failed)[..] else {
+                panic!("{failed:?}");
+            };
+            now += pause;
+            assert_eq!(failed.actions, [Action::WakeAt(now)]);
+            pause.as_secs()
+        })
+        .collect();
+
+    assert_eq!(pauses, [2, 4, 8, 16, 32, 60, 60, 60]);
+}
+
+#[test]
+fn data_that_is_here_can_be_read_while_the_line_is_lost() {
+    let mut core = Core::resume(&[IMAGE_SIZE], [in_c(3)]);
+    core.handle(at(0), Input::LineLost(DISK_C));
+
+    let here = core.handle(at(1), read(1, DISK_C, 3));
+    let missing = core.handle(at(1), read(2, DISK_C, 4));
+    let shared = core.handle(at(1), read(3, DISK_C, 4));
+    let ready = reconnect(&mut core, at(2));
+
+    assert_eq!(here.actions, [Action::Answer(ReadId(1))]);
+    assert_eq!(missing.actions, []);
+    assert_eq!(shared.actions, []);
+    assert_eq!(ready.actions, [Action::Fetch(in_c(4))]);
+}
+
+#[test]
+fn background_goes_on_with_the_next_image_and_comes_back() {
+    let mut core = Core::new(&[IMAGE_SIZE, IMAGE_SIZE]);
+    core.handle(at(0), Input::StartBackground);
+    core.handle(at(0), read(1, DISK_C, 2));
+
+    let lost = core.handle(at(1), Input::LineLost(DISK_C));
+    let woke = core.handle(at(2), Input::Woke);
+    let ready = core.handle(at(3), Input::LineReady(DISK_C));
+    core.handle(at(3), Input::BlockFetched(in_c(2)));
+    let image = DISK_D;
+    core.handle(at(3), Input::BlockFetched(Block { image, number: 0 }));
+    let written = core.handle(at(3), Input::BlockWritten(Block { image, number: 0 }));
+
+    assert_eq!(
+        background_blocks(&lost),
+        [0, 1, 2, 3].map(|number| (DISK_D, number))
+    );
+    assert_eq!(woke.actions, [Action::Connect(DISK_C)]);
+    assert_eq!(ready.actions, [Action::Fetch(in_c(2))]);
+    assert_eq!(background_blocks(&written), [(DISK_C, 0)]);
+}
+
+#[test]
+fn read_that_waits_for_a_lost_line_does_not_hold_other_images() {
+    let mut core = Core::new(&[IMAGE_SIZE, IMAGE_SIZE]);
+    core.handle(at(0), Input::LineLost(DISK_C));
+    core.handle(at(0), read(1, DISK_C, 2));
+
+    let started = core.handle(at(0), Input::StartBackground);
+
+    assert_eq!(background_blocks(&started).len(), 4);
+    assert!(!kinds(&started).contains(&EventKind::BackgroundHeld));
+}
+
+#[test]
+fn background_is_not_held_for_an_image_without_a_line() {
+    let mut core = Core::new(&[IMAGE_SIZE, BLOCK_SIZE]);
+    core.handle(at(0), Input::LineLost(DISK_C));
+    core.handle(at(0), Input::StartBackground);
+
+    let arrived = core.handle(at(0), read(1, DISK_D, 0));
+
+    assert!(!kinds(&arrived).contains(&EventKind::BackgroundHeld));
+}
+
+#[test]
+fn round_trip_is_measured_again_when_nothing_else_is_on_the_way() {
+    for (image_sizes, is_measured) in [(vec![IMAGE_SIZE], true), (vec![IMAGE_SIZE; 2], false)] {
+        let mut core = Core::new(&image_sizes);
+        core.handle(at(0), Input::StartBackground);
+        core.handle(at(1), Input::BlockFetched(in_c(0)));
+        core.handle(at(1), Input::LineLost(DISK_C));
+        core.handle(at(1), read(1, DISK_C, 1));
+        reconnect(&mut core, at(2));
+
+        let fetched = core.handle(at(5), Input::BlockFetched(in_c(1)));
+
+        let shortest = at(3);
+        let found = kinds(&fetched).contains(&EventKind::RoundTripMeasured { shortest });
+        assert_eq!(found, is_measured);
+    }
+}
+
+#[test]
+#[should_panic(expected = "the line was lost")]
+fn line_that_was_not_lost_cannot_come_back() {
+    Core::new(&[IMAGE_SIZE]).handle(at(0), Input::LineReady(DISK_C));
+}
+
+#[test]
+#[should_panic(expected = "nobody asked to connect")]
+fn line_is_not_lost_twice() {
+    let mut core = Core::new(&[IMAGE_SIZE]);
+    core.handle(at(0), Input::LineLost(DISK_C));
+    core.handle(at(0), Input::LineLost(DISK_C));
+}
