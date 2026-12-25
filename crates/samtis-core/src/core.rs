@@ -5,7 +5,7 @@ use core::ops::Range;
 use core::time::Duration;
 
 use crate::block_set::BlockSet;
-use crate::{Action, BLOCK_SIZE, Block, Event, EventKind, Input, ReadId, Step, Waited};
+use crate::{Action, BLOCK_SIZE, Block, EventKind, Input, ReadId, Step, Waited};
 
 #[derive(Debug, Eq, PartialEq)]
 enum Stage {
@@ -76,8 +76,7 @@ impl Core {
         length: u64,
         step: &mut Step,
     ) {
-        report(
-            step,
+        step.report(
             now,
             EventKind::ReadArrived {
                 read,
@@ -101,7 +100,7 @@ impl Core {
                     Stage::Fetching => pending_read.fetching += 1,
                     Stage::Writing => pending_read.writing += 1,
                 }
-                report(step, now, EventKind::FetchShared { block, read });
+                step.report(now, EventKind::FetchShared { block, read });
             } else {
                 self.pending_blocks.insert(
                     block,
@@ -112,7 +111,7 @@ impl Core {
                 );
                 pending_read.fetching += 1;
                 step.actions.push(Action::Fetch(block));
-                report(step, now, EventKind::FetchRequested { block, read });
+                step.report(now, EventKind::FetchRequested { block, read });
             }
         }
         let previous = self.pending_reads.insert(read, pending_read);
@@ -134,7 +133,7 @@ impl Core {
             pending_read.writing += 1;
         }
         step.actions.push(Action::Write(block));
-        report(step, now, EventKind::BlockFetched(block));
+        step.report(now, EventKind::BlockFetched(block));
     }
 
     fn block_written(&mut self, now: Duration, block: Block, step: &mut Step) {
@@ -144,7 +143,7 @@ impl Core {
             .expect("a written block was fetched");
         assert_eq!(pending_block.stage, Stage::Writing, "{block:?}");
         self.here.insert(block);
-        report(step, now, EventKind::BlockWritten(block));
+        step.report(now, EventKind::BlockWritten(block));
         for read in pending_block.readers {
             let pending_read = waiting(&mut self.pending_reads, read);
             pending_read.count_time(now);
@@ -161,7 +160,7 @@ impl Core {
         let waited = pending_read.waited;
         self.pending_reads.remove(&read);
         step.actions.push(Action::Answer(read));
-        report(step, now, EventKind::ReadAnswered { read, waited });
+        step.report(now, EventKind::ReadAnswered { read, waited });
     }
 
     fn blocks_of(&self, offset: u64, length: u64) -> Range<u64> {
@@ -176,8 +175,4 @@ impl Core {
 
 fn waiting(reads: &mut BTreeMap<ReadId, PendingRead>, read: ReadId) -> &mut PendingRead {
     reads.get_mut(&read).expect("the read is waiting")
-}
-
-fn report(step: &mut Step, now: Duration, kind: EventKind) {
-    step.events.push(Event { at: now, kind });
 }

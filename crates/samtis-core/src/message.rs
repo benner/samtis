@@ -71,3 +71,9 @@ pub struct Step {
     pub actions: Vec<Action>,
     pub events: Vec<Event>,
 }
+
+impl Step {
+    pub(crate) fn report(&mut self, now: Duration, kind: EventKind) {
+        self.events.push(Event { at: now, kind });
+    }
+}
