@@ -180,7 +180,7 @@ fn seeds_reach_large_images_with_crashes_and_blocks_out_of_order() {
 
 #[test]
 fn seeds_reach_lost_lines_at_every_moment() {
-    let mut reached = [0; 5];
+    let mut reached = [0; 6];
     for run in RUNS.iter() {
         let mut lost = BTreeSet::new();
         for event in &run.events {
@@ -202,6 +202,7 @@ fn seeds_reach_lost_lines_at_every_moment() {
                 EventKind::ReadAnswered { image, .. } => {
                     reached[4] += u64::from(lost.contains(&image));
                 }
+                EventKind::LateBlockIgnored(_) => reached[5] += 1,
                 _ => {}
             }
         }

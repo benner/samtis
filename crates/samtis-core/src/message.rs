@@ -92,6 +92,7 @@ pub enum EventKind {
         image: ImageId,
         pause: Duration,
     },
+    LateBlockIgnored(Block),
     LineRestored {
         image: ImageId,
         lost_for: Duration,

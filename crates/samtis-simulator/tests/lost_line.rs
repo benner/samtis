@@ -188,6 +188,20 @@ fn shared_block_that_nobody_else_wants_is_found() {
 }
 
 #[test]
+fn late_block_that_is_written_is_found() {
+    let mut late = None;
+    let problem = problem_with(|_, step| {
+        for event in &step.events {
+            if let EventKind::LateBlockIgnored(block) = event.kind {
+                step.actions.push(Action::Write(block));
+                late = late.or(Some(block));
+            }
+        }
+    });
+    assert_eq!(problem, Problem::WrittenWithoutFetch(late.unwrap()));
+}
+
+#[test]
 fn second_connect_is_found() {
     let problem = problem_with(|_, step| {
         if step.actions.contains(&Action::Connect(DISK_C)) {

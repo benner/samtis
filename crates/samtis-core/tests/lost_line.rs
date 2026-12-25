@@ -352,3 +352,29 @@ fn background_is_held_only_while_it_has_something_to_do() {
 
     assert!(kinds(&lost).contains(&EventKind::BackgroundReleased { held: at(1) }));
 }
+
+#[test]
+fn block_that_arrives_after_the_cut_is_ignored_and_requested_again() {
+    let mut core = Core::new(&[IMAGE_SIZE]);
+    core.handle(at(0), Input::StartBackground);
+    core.handle(at(0), read(1, DISK_C, 50));
+    core.handle(at(0), Input::LineLost(DISK_C));
+
+    let late = [0, 50].map(|number| core.handle(at(0), Input::BlockFetched(in_c(number))));
+    let ready = reconnect(&mut core, at(1));
+
+    for (step, number) in late.iter().zip([0, 50]) {
+        assert_eq!(step.actions, []);
+        assert_eq!(kinds(step), [EventKind::LateBlockIgnored(in_c(number))]);
+    }
+    assert_eq!(ready.actions, [Action::Fetch(in_c(50))]);
+}
+
+#[test]
+#[should_panic(expected = "a fetched block was requested")]
+fn block_from_an_old_line_after_the_reconnect_is_refused() {
+    let mut core = Core::new(&[IMAGE_SIZE]);
+    core.handle(at(0), Input::LineLost(DISK_C));
+    reconnect(&mut core, at(1));
+    core.handle(at(1), Input::BlockFetched(in_c(0)));
+}

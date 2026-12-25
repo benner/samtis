@@ -287,6 +287,10 @@ impl Core {
     }
 
     fn block_fetched(&mut self, now: Duration, block: Block, step: &mut Step) {
+        if self.images[block.image.0].lost_line.is_some() {
+            step.report(now, EventKind::LateBlockIgnored(block));
+            return;
+        }
         let pending_block = self
             .pending_blocks
             .get_mut(&block)
