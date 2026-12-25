@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use samtis_core::{Action, BLOCK_SIZE, Block, Core, Event, EventKind, ImageId, Input, Step};
-use samtis_simulator::{Conditions, PlannedRead, Problem, Program, Report, run_in};
+use samtis_simulator::{Conditions, LineChange, PlannedRead, Problem, Program, Report, run_in};
 
 const IMAGE: ImageId = ImageId(0);
 
@@ -26,7 +26,7 @@ fn conditions_with(image_count: u64, reads: Vec<PlannedRead>) -> Conditions {
         delay: DELAY,
         longest_extra_delay: Duration::ZERO,
         bytes_per_second: BYTES_PER_SECOND,
-        slower_line: None,
+        line_change: None,
         disk_bytes_per_second: FAST_DISK,
         in_background: true,
         reads,
@@ -140,7 +140,11 @@ fn waits_are_short_again_after_the_line_got_ten_times_slower() {
     let longest_wait = |after| {
         let conditions = Conditions {
             bytes_per_second: 10_000_000,
-            slower_line: Some((slower_since, 1_000_000)),
+            line_change: Some(LineChange {
+                at: slower_since,
+                delay: DELAY,
+                bytes_per_second: 1_000_000,
+            }),
             ..conditions(reads(after))
         };
         let report = run_in(&conditions, 1, &mut Core::new(&[])).unwrap();
