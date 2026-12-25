@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::sync::LazyLock;
 use std::time::Duration;
 
@@ -25,8 +26,8 @@ struct Damaged<Damage> {
 }
 
 impl<Damage: FnMut(Input, &mut Step)> Program for Damaged<Damage> {
-    fn start(&mut self, image_size: u64, saved: Vec<Block>) {
-        self.core.start(image_size, saved);
+    fn start(&mut self, image_sizes: &[u64], saved: Vec<Block>) {
+        self.core.start(image_sizes, saved);
     }
 
     fn handle(&mut self, now: Duration, input: Input) -> Step {
@@ -71,19 +72,32 @@ fn seeds_reach_shared_fetches_and_reads_of_blocks_that_are_here() {
 #[test]
 fn seeds_reach_several_saves_and_blocks_written_during_a_save() {
     let (mut runs_with_several_saves, mut written_during_save) = (0, 0);
+    let mut started_during_another_save = 0;
     for run in RUNS.iter() {
-        let (mut saves, mut saving) = (0, false);
+        let (mut saves, mut saving) = ([0; 3], BTreeSet::new());
         for event in &run.events {
             match event.kind {
-                EventKind::SaveStarted { .. } => (saves, saving) = (saves + 1, true),
-                EventKind::SaveFinished { .. } => saving = false,
-                EventKind::BlockWritten(_) if saving => written_during_save += 1,
+                EventKind::SaveStarted { image, .. } => {
+                    started_during_another_save += u64::from(!saving.is_empty());
+                    saves[image.0] += 1;
+                    saving.insert(image);
+                }
+                EventKind::SaveFinished { image, .. } => {
+                    saving.remove(&image);
+                }
+                EventKind::BlockWritten(block) if saving.contains(&block.image) => {
+                    written_during_save += 1;
+                }
                 _ => {}
             }
         }
-        runs_with_several_saves += u64::from(saves > 1);
+        runs_with_several_saves += u64::from(saves.iter().any(|&count| count > 1));
     }
 
+    assert!(
+        started_during_another_save > SEEDS / 5,
+        "{started_during_another_save}"
+    );
     assert!(
         runs_with_several_saves > SEEDS / 4,
         "{runs_with_several_saves}"
@@ -283,8 +297,8 @@ fn second_sync_during_a_sync_is_found() {
 struct ForgetsSavedBlocks(Core);
 
 impl Program for ForgetsSavedBlocks {
-    fn start(&mut self, image_size: u64, _saved: Vec<Block>) {
-        self.0.start(image_size, Vec::new());
+    fn start(&mut self, image_sizes: &[u64], _saved: Vec<Block>) {
+        self.0.start(image_sizes, Vec::new());
     }
 
     fn handle(&mut self, now: Duration, input: Input) -> Step {
@@ -310,9 +324,9 @@ struct HidesFetchesUntilRestart {
 }
 
 impl Program for HidesFetchesUntilRestart {
-    fn start(&mut self, image_size: u64, saved: Vec<Block>) {
+    fn start(&mut self, image_sizes: &[u64], saved: Vec<Block>) {
         self.starts += 1;
-        self.core.start(image_size, saved);
+        self.core.start(image_sizes, saved);
     }
 
     fn handle(&mut self, now: Duration, input: Input) -> Step {
@@ -348,12 +362,13 @@ fn fetch_event_that_is_missing_before_a_crash_is_found() {
 #[test]
 fn run_follows_the_given_conditions() {
     let conditions = Conditions {
-        image_size: 10 * BLOCK_SIZE,
+        image_sizes: vec![10 * BLOCK_SIZE],
         delay: Duration::from_millis(40),
         bytes_per_second: BLOCK_SIZE * 100,
         in_background: false,
         reads: vec![PlannedRead {
             at: Duration::from_secs(1),
+            image: IMAGE,
             offset: BLOCK_SIZE,
             length: BLOCK_SIZE,
         }],
@@ -372,4 +387,17 @@ fn run_follows_the_given_conditions() {
     assert_eq!(fetched, [(arrival, EventKind::BlockFetched(numbered(1)))]);
     assert_eq!(report.restarts[0].at, Duration::from_secs(20));
     assert_eq!(report.restarts[0].saved_blocks, 1);
+}
+
+#[test]
+fn answer_reported_for_another_image_is_found() {
+    let problem = problem_with(|_, step| {
+        for event in &mut step.events {
+            if let EventKind::ReadAnswered { image, .. } = &mut event.kind {
+                image.0 += 1;
+            }
+        }
+    });
+
+    assert!(matches!(problem, Problem::WrongImage(_)), "{problem:?}");
 }

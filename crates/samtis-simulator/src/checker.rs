@@ -2,8 +2,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 use std::time::Duration;
 
-use crate::numbered;
-use samtis_core::{BACKGROUND_WINDOW, BLOCK_SIZE, Block, Event, EventKind, ReadId, Waited};
+use samtis_core::{
+    BACKGROUND_WINDOW, BLOCK_SIZE, Block, Event, EventKind, ImageId, ReadId, Waited,
+};
+
+use crate::image::Image;
 
 const SMALLEST_BACKGROUND_LIMIT: u64 = 256 * 1024;
 
@@ -17,6 +20,7 @@ pub enum Problem {
     FetchNotReported(Block),
     WrongBytes(ReadId),
     UnexpectedAnswer(ReadId),
+    WrongImage(ReadId),
     NeverAnswered(ReadId),
     AnswerNotReported(ReadId),
     AddedToMapBeforeSync(Block),
@@ -32,14 +36,27 @@ pub enum Problem {
 }
 
 struct Read {
+    image: ImageId,
     bytes: Range<u64>,
     arrived: Duration,
     answered: Option<Waited>,
     reported: bool,
 }
 
+impl Read {
+    fn blocks(&self) -> impl Iterator<Item = Block> {
+        let image = self.image;
+        block_numbers(&self.bytes).map(move |number| Block { image, number })
+    }
+
+    fn needs(&self, block: Block) -> bool {
+        self.image == block.image && block_numbers(&self.bytes).contains(&block.number)
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct Checker {
+    all_blocks: Vec<Block>,
     reads: BTreeMap<ReadId, Read>,
     requested: BTreeSet<Block>,
     reported_requests: BTreeSet<Block>,
@@ -47,22 +64,34 @@ pub(crate) struct Checker {
     urgent_on_the_way: BTreeSet<Block>,
     background_on_the_way: BTreeSet<Block>,
     background_limit: u64,
-    first_missing: u64,
+    first_missing: usize,
 }
 
 impl Checker {
-    pub(crate) fn new(bytes_per_second: u64) -> Self {
+    pub(crate) fn new(bytes_per_second: u64, image_sizes: &[u64]) -> Self {
         let window = bytes_per_second * BACKGROUND_WINDOW.as_millis() as u64 / 1_000;
+        let all_blocks = image_sizes.iter().enumerate().flat_map(|(position, size)| {
+            let image = ImageId(position);
+            (0..size.div_ceil(BLOCK_SIZE)).map(move |number| Block { image, number })
+        });
         Self {
+            all_blocks: all_blocks.collect(),
             background_limit: SMALLEST_BACKGROUND_LIMIT.max(window + BLOCK_SIZE),
             ..Self::default()
         }
     }
 
-    pub(crate) fn read_arrived(&mut self, now: Duration, read: ReadId, bytes: Range<u64>) {
+    pub(crate) fn read_arrived(
+        &mut self,
+        now: Duration,
+        image: ImageId,
+        read: ReadId,
+        bytes: Range<u64>,
+    ) {
         self.reads.insert(
             read,
             Read {
+                image,
                 bytes,
                 arrived: now,
                 answered: None,
@@ -79,7 +108,7 @@ impl Checker {
         let wanted = self
             .reads
             .values()
-            .any(|read| read.answered.is_none() && blocks(&read.bytes).contains(&block.number));
+            .any(|read| read.answered.is_none() && read.needs(block));
         if wanted {
             Ok(())
         } else {
@@ -91,13 +120,13 @@ impl Checker {
         if self.a_read_waits_for_the_line() {
             return Err(Problem::BackgroundDuringRead(block));
         }
-        while self.requested.contains(&numbered(self.first_missing)) {
-            self.first_missing += 1;
-        }
+        let later_blocks = self.all_blocks[self.first_missing..].iter();
+        let already_requested = |block: &&Block| self.requested.contains(block);
+        self.first_missing += later_blocks.take_while(already_requested).count();
         if !self.requested.insert(block) {
             return Err(Problem::FetchedTwice(block));
         }
-        if block.number != self.first_missing {
+        if self.all_blocks.get(self.first_missing) != Some(&block) {
             return Err(Problem::BackgroundOutOfOrder(block));
         }
         self.background_on_the_way.insert(block);
@@ -114,7 +143,7 @@ impl Checker {
         self.reads
             .values()
             .filter(|read| read.answered.is_none())
-            .any(|read| blocks(&read.bytes).map(numbered).any(on_the_way))
+            .any(|read| read.blocks().any(on_the_way))
     }
 
     pub(crate) fn block_fetched(&mut self, now: Duration, block: Block) {
@@ -127,8 +156,7 @@ impl Checker {
         &mut self,
         now: Duration,
         id: ReadId,
-        disk: &[u8],
-        original: &[u8],
+        images: &[Image],
     ) -> Result<(), Problem> {
         let read = self
             .reads
@@ -138,7 +166,7 @@ impl Checker {
         let last_fetch = self
             .fetched
             .iter()
-            .filter(|(block, _)| blocks(&read.bytes).contains(&block.number))
+            .filter(|(block, _)| read.needs(**block))
             .map(|(_, fetched)| *fetched)
             .max()
             .unwrap_or_default()
@@ -148,7 +176,8 @@ impl Checker {
             disk: now - last_fetch,
         });
         let bytes = read.bytes.start as usize..read.bytes.end as usize;
-        if disk[bytes.clone()] == original[bytes] {
+        let image = &images[read.image.0];
+        if image.disk.bytes()[bytes.clone()] == image.original[bytes] {
             Ok(())
         } else {
             Err(Problem::WrongBytes(id))
@@ -162,19 +191,32 @@ impl Checker {
                 Ok(())
             }
             EventKind::BackgroundRequested { first, count, .. } => {
-                let blocks = (first.number..first.number + count).map(numbered);
+                let blocks =
+                    (first.number..first.number + count).map(|number| Block { number, ..first });
                 self.reported_requests.extend(blocks);
                 Ok(())
             }
-            EventKind::ReadAnswered { read, waited, .. } => self.answer_reported(read, waited),
+            EventKind::ReadAnswered {
+                image,
+                read,
+                waited,
+            } => self.answer_reported(image, read, waited),
             _ => Ok(()),
         }
     }
 
-    fn answer_reported(&mut self, id: ReadId, reported: Waited) -> Result<(), Problem> {
+    fn answer_reported(
+        &mut self,
+        image: ImageId,
+        id: ReadId,
+        reported: Waited,
+    ) -> Result<(), Problem> {
         let unexpected = Problem::UnexpectedAnswer(id);
         let read = self.reads.get_mut(&id).ok_or(unexpected)?;
         let real = read.answered.ok_or(unexpected)?;
+        if read.image != image {
+            return Err(Problem::WrongImage(id));
+        }
         if reported != real {
             return Err(Problem::WrongWait {
                 read: id,
@@ -206,12 +248,12 @@ impl Checker {
     pub(crate) fn finished(
         &self,
         map: &BTreeSet<Block>,
-        background_blocks: u64,
+        in_background: bool,
     ) -> Result<(), Problem> {
         self.everything_is_reported()?;
-        let mut wanted = (0..background_blocks).map(numbered);
-        if let Some(block) = wanted.find(|block| !self.requested.contains(block)) {
-            return Err(Problem::NeverFetched(block));
+        let missing = |block: &&Block| in_background && !self.requested.contains(block);
+        if let Some(block) = self.all_blocks.iter().find(missing) {
+            return Err(Problem::NeverFetched(*block));
         }
         if let Some(block) = self.requested.difference(map).next() {
             return Err(Problem::NeverSaved(*block));
@@ -235,7 +277,7 @@ impl Checker {
     }
 }
 
-fn blocks(bytes: &Range<u64>) -> Range<u64> {
+fn block_numbers(bytes: &Range<u64>) -> Range<u64> {
     if bytes.is_empty() {
         0..0
     } else {

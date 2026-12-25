@@ -1,14 +1,14 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
-use samtis_core::{Action, BLOCK_SIZE, Core, Event, Input, ReadId, Step};
+use samtis_core::{Action, Block, Core, Event, Input, ReadId, Step};
 
 use crate::checker::{Checker, Problem};
 use crate::conditions::Conditions;
-use crate::disk::{Crash, Disk, Interrupted, bytes_of};
+use crate::disk::{Crash, Interrupted};
+use crate::image::Image;
 use crate::program::Program;
 use crate::random::Random;
-use crate::{IMAGE, numbered};
 
 const STEP_LIMIT: u64 = 10_000;
 
@@ -56,8 +56,7 @@ impl Line {
 struct World {
     now: Duration,
     random: Random,
-    original: Vec<u8>,
-    disk: Disk,
+    images: Vec<Image>,
     line: Line,
     schedule: BTreeMap<(Duration, u64), Happening>,
     scheduled: u64,
@@ -68,10 +67,13 @@ struct World {
 
 impl World {
     fn new(conditions: &Conditions, mut random: Random) -> Self {
+        let sizes = &conditions.image_sizes;
         let mut world = Self {
             now: Duration::ZERO,
-            original: random.bytes_without_zero(conditions.image_size),
-            disk: Disk::new(conditions.image_size),
+            images: sizes
+                .iter()
+                .map(|&size| Image::new(size, &mut random))
+                .collect(),
             line: Line {
                 delay: conditions.delay,
                 bytes_per_second: conditions.bytes_per_second,
@@ -80,13 +82,13 @@ impl World {
             random,
             schedule: BTreeMap::new(),
             scheduled: 0,
-            checker: Checker::new(conditions.bytes_per_second),
+            checker: Checker::new(conditions.bytes_per_second, sizes),
             in_background: conditions.in_background,
             report: Report::default(),
         };
         for (read, planned) in (0..).zip(&conditions.reads) {
             let input = Input::ReadArrived {
-                image: IMAGE,
+                image: planned.image,
                 read: ReadId(read),
                 offset: planned.offset,
                 length: planned.length,
@@ -99,8 +101,15 @@ impl World {
         world
     }
 
-    fn image_size(&self) -> u64 {
-        self.original.len() as u64
+    fn map(&self) -> BTreeSet<Block> {
+        let maps = self.images.iter().map(|image| image.disk.map());
+        maps.flatten().copied().collect()
+    }
+
+    fn deliver(&mut self, block: Block) {
+        let length = self.images[block.image.0].length_of(block);
+        let delivered = self.line.deliver(self.now, length);
+        self.schedule(delivered, Input::BlockFetched(block));
     }
 
     fn schedule(&mut self, at: Duration, input: Input) {
@@ -121,27 +130,37 @@ impl World {
     fn apply(&mut self, input: Input) {
         match input {
             Input::ReadArrived {
+                image,
                 read,
                 offset,
                 length,
-                ..
             } => {
-                let end = (offset + length).min(self.image_size());
-                self.checker.read_arrived(self.now, read, offset..end);
+                let end = (offset + length).min(self.images[image.0].size());
+                self.checker
+                    .read_arrived(self.now, image, read, offset..end);
             }
             Input::BlockFetched(block) => self.checker.block_fetched(self.now, block),
-            Input::BlockWritten(block) => self.disk.finish_write(block, &self.original),
-            Input::DataSynced(_) => self.disk.finish_sync(),
-            Input::AddedToMap(_) => self.disk.finish_adding_to_map(),
+            Input::BlockWritten(block) => {
+                let image = &mut self.images[block.image.0];
+                image.disk.finish_write(block, &image.original);
+            }
+            Input::DataSynced(image) => self.images[image.0].disk.finish_sync(),
+            Input::AddedToMap(image) => self.images[image.0].disk.finish_adding_to_map(),
             Input::BackgroundStarted | Input::Woke => {}
         }
     }
 
     fn crash(&mut self, crash: Crash, program: &mut dyn Program) -> Result<(), Problem> {
-        let interrupted = self.disk.crash(crash, &self.original, &mut self.random);
-        let map = self.disk.map();
-        let unsaved_blocks = self.checker.unsaved_blocks(map);
-        self.checker.restarted(map)?;
+        let mut interrupted = Interrupted::default();
+        for image in &mut self.images {
+            let found = image.disk.crash(crash, &image.original, &mut self.random);
+            interrupted.write |= found.write;
+            interrupted.sync |= found.sync;
+            interrupted.map_update |= found.map_update;
+        }
+        let map = self.map();
+        let unsaved_blocks = self.checker.unsaved_blocks(&map);
+        self.checker.restarted(&map)?;
         self.schedule.retain(|_, happening| {
             matches!(
                 happening,
@@ -161,8 +180,8 @@ impl World {
     }
 
     fn start(&mut self, program: &mut dyn Program) {
-        let saved = self.disk.map().iter().copied().collect();
-        program.start(self.image_size(), saved);
+        let sizes: Vec<u64> = self.images.iter().map(Image::size).collect();
+        program.start(&sizes, self.map().into_iter().collect());
         if self.in_background {
             self.schedule(self.now, Input::BackgroundStarted);
         }
@@ -173,42 +192,34 @@ impl World {
             match action {
                 Action::Fetch(block) => {
                     self.checker.fetch_requested(block)?;
-                    let delivered = self
-                        .line
-                        .deliver(self.now, bytes_of(block, self.original.len()).len() as u64);
-                    self.schedule(delivered, Input::BlockFetched(block));
+                    self.deliver(block);
                 }
                 Action::FetchInBackground { first, count } => {
-                    for block in (first.number..first.number + count).map(numbered) {
+                    for number in first.number..first.number + count {
+                        let block = Block { number, ..first };
                         self.checker.fetch_requested_in_background(block)?;
-                        let length = bytes_of(block, self.original.len()).len() as u64;
-                        let delivered = self.line.deliver(self.now, length);
-                        self.schedule(delivered, Input::BlockFetched(block));
+                        self.deliver(block);
                     }
                 }
                 Action::Write(block) => {
-                    self.disk.start_write(block);
+                    self.images[block.image.0].disk.start_write(block);
                     let written = self.now + self.random.microseconds(0..=200_000);
                     self.schedule(written, Input::BlockWritten(block));
                 }
-                Action::SyncData(_) => {
-                    self.disk.start_sync()?;
+                Action::SyncData(image) => {
+                    self.images[image.0].disk.start_sync()?;
                     let synced = self.now + self.random.microseconds(0..=3_000_000);
-                    self.schedule(synced, Input::DataSynced(IMAGE));
+                    self.schedule(synced, Input::DataSynced(image));
                 }
                 Action::AddToMap(blocks) => {
-                    self.disk.start_adding_to_map(blocks)?;
+                    let image = blocks[0].image;
+                    self.images[image.0].disk.start_adding_to_map(blocks)?;
                     let written = self.now + self.random.microseconds(0..=1_000_000);
-                    self.schedule(written, Input::AddedToMap(IMAGE));
+                    self.schedule(written, Input::AddedToMap(image));
                 }
                 Action::WakeAt(time) => self.schedule(time.max(self.now), Input::Woke),
                 Action::Answer(read) => {
-                    self.checker.read_answered(
-                        self.now,
-                        read,
-                        self.disk.bytes(),
-                        &self.original,
-                    )?;
+                    self.checker.read_answered(self.now, read, &self.images)?;
                 }
             }
         }
@@ -239,14 +250,7 @@ impl World {
                     self.follow(program.handle(self.now, input))?;
                 }
                 Some(Happening::Crash(crash)) => self.crash(crash, program)?,
-                None => {
-                    let background_blocks = if self.in_background {
-                        self.image_size().div_ceil(BLOCK_SIZE)
-                    } else {
-                        0
-                    };
-                    return self.checker.finished(self.disk.map(), background_blocks);
-                }
+                None => return self.checker.finished(&self.map(), self.in_background),
             }
         }
         Err(Problem::NeverEnds)
