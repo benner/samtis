@@ -60,3 +60,18 @@ impl Rejections {
         due
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn block_that_arrived_takes_no_memory() {
+        let mut rejections = Rejections::default();
+        rejections.add(Duration::ZERO, 7);
+
+        rejections.forget(7);
+
+        assert!(rejections.blocks.is_empty());
+    }
+}

@@ -44,6 +44,13 @@ mod tests {
     }
 
     #[test]
+    fn every_block_takes_one_bit_of_memory() {
+        let words = |block_count| BlockSet::new(block_count).words.len();
+
+        assert_eq!([0, 1, 64, 65, 130].map(words), [0, 1, 1, 2, 3]);
+    }
+
+    #[test]
     fn inserting_a_block_does_not_touch_its_neighbors() {
         let mut blocks = BlockSet::new(130);
         for inserted in [0, 63, 64, 129] {
