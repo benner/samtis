@@ -105,6 +105,7 @@ impl World {
                 let end = start + self.block_length(block) as usize;
                 self.disk[start..end].copy_from_slice(&self.original[start..end]);
             }
+            Input::DataSynced | Input::AddedToMap | Input::Woke => {}
         }
         Some(input)
     }
@@ -125,6 +126,15 @@ impl World {
                     let written = self.now + self.random.microseconds(0..=5_000);
                     self.schedule(written, Input::BlockWritten(block));
                 }
+                Action::SyncData => {
+                    let synced = self.now + self.random.microseconds(0..=50_000);
+                    self.schedule(synced, Input::DataSynced);
+                }
+                Action::AddToMap(_) => {
+                    let written = self.now + self.random.microseconds(0..=5_000);
+                    self.schedule(written, Input::AddedToMap);
+                }
+                Action::WakeAt(time) => self.schedule(time, Input::Woke),
                 Action::Answer(read) => {
                     self.checker
                         .read_answered(self.now, read, &self.disk, &self.original)?;

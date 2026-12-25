@@ -1,6 +1,8 @@
 use std::time::Duration;
 
-use samtis_core::{Action, BLOCK_SIZE, Block, Core, EventKind, Input, ReadId, Waited};
+use samtis_core::{
+    Action, BLOCK_SIZE, Block, Core, EventKind, Input, ReadId, SAVE_INTERVAL, Waited,
+};
 
 const IMAGE_SIZE: u64 = 10 * BLOCK_SIZE + 5;
 
@@ -45,7 +47,13 @@ fn missing_block_is_fetched_written_and_then_answered() {
 
     assert_eq!(arrived.actions, [Action::Fetch(Block(3))]);
     assert_eq!(fetched.actions, [Action::Write(Block(3))]);
-    assert_eq!(written.actions, [Action::Answer(ReadId(7))]);
+    assert_eq!(
+        written.actions,
+        [
+            Action::Answer(ReadId(7)),
+            Action::WakeAt(at(251) + SAVE_INTERVAL)
+        ]
+    );
 }
 
 #[test]

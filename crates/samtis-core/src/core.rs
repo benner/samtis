@@ -5,6 +5,7 @@ use core::ops::Range;
 use core::time::Duration;
 
 use crate::block_set::BlockSet;
+use crate::saver::Saver;
 use crate::{Action, BLOCK_SIZE, Block, EventKind, Input, ReadId, Step, Waited};
 
 #[derive(Debug, Eq, PartialEq)]
@@ -42,15 +43,25 @@ pub struct Core {
     here: BlockSet,
     pending_blocks: BTreeMap<Block, PendingBlock>,
     pending_reads: BTreeMap<ReadId, PendingRead>,
+    saver: Saver,
 }
 
 impl Core {
     pub fn new(image_size: u64) -> Self {
+        Self::resume(image_size, [])
+    }
+
+    pub fn resume(image_size: u64, saved: impl IntoIterator<Item = Block>) -> Self {
+        let mut here = BlockSet::new(image_size.div_ceil(BLOCK_SIZE));
+        for block in saved {
+            here.insert(block);
+        }
         Self {
             image_size,
-            here: BlockSet::new(image_size.div_ceil(BLOCK_SIZE)),
+            here,
             pending_blocks: BTreeMap::new(),
             pending_reads: BTreeMap::new(),
+            saver: Saver::default(),
         }
     }
 
@@ -64,6 +75,9 @@ impl Core {
             } => self.read_arrived(now, read, offset, length, &mut step),
             Input::BlockFetched(block) => self.block_fetched(now, block, &mut step),
             Input::BlockWritten(block) => self.block_written(now, block, &mut step),
+            Input::DataSynced => self.saver.data_synced(now, &mut step),
+            Input::AddedToMap => self.saver.added_to_map(now, &mut step),
+            Input::Woke => self.saver.start_if_due(now, &mut step),
         }
         step
     }
@@ -150,6 +164,7 @@ impl Core {
             pending_read.writing -= 1;
             self.answer_if_ready(now, read, step);
         }
+        self.saver.block_written(now, block, step);
     }
 
     fn answer_if_ready(&mut self, now: Duration, read: ReadId, step: &mut Step) {

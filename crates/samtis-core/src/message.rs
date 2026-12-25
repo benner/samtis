@@ -16,13 +16,19 @@ pub enum Input {
     },
     BlockFetched(Block),
     BlockWritten(Block),
+    DataSynced,
+    AddedToMap,
+    Woke,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Action {
     Fetch(Block),
     Write(Block),
     Answer(ReadId),
+    SyncData,
+    AddToMap(Vec<Block>),
+    WakeAt(Duration),
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -57,6 +63,14 @@ pub enum EventKind {
     ReadAnswered {
         read: ReadId,
         waited: Waited,
+    },
+    SaveStarted {
+        blocks: u64,
+    },
+    SaveFinished {
+        blocks: u64,
+        sync: Duration,
+        map: Duration,
     },
 }
 
