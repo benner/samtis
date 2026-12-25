@@ -1,21 +1,34 @@
 use std::time::Duration;
 
 use samtis_core::{Action, Block, Core, EventKind, Input, ReadId, Step};
-use samtis_simulator::{Problem, run, run_with};
+use samtis_simulator::{Failure, Problem, Program, run, run_with};
 
 const SEEDS: u64 = 1_000;
 
-fn problem_with(mut damage: impl FnMut(Input, &mut Step)) -> Problem {
-    run_with(4711, |image_size| {
-        let mut core = Core::new(image_size);
-        move |now, input| {
-            let mut step = core.handle(now, input);
-            damage(input, &mut step);
-            step
-        }
-    })
-    .unwrap_err()
-    .problem
+struct Damaged<Damage> {
+    core: Core,
+    damage: Damage,
+}
+
+impl<Damage: FnMut(Input, &mut Step)> Program for Damaged<Damage> {
+    fn start(&mut self, image_size: u64, saved: Vec<Block>) {
+        self.core.start(image_size, saved);
+    }
+
+    fn handle(&mut self, now: Duration, input: Input) -> Step {
+        let mut step = self.core.handle(now, input);
+        (self.damage)(input, &mut step);
+        step
+    }
+}
+
+fn failure_with(damage: impl FnMut(Input, &mut Step)) -> Failure {
+    let core = Core::new(0);
+    run_with(4711, &mut Damaged { core, damage }).unwrap_err()
+}
+
+fn problem_with(damage: impl FnMut(Input, &mut Step)) -> Problem {
+    failure_with(damage).problem
 }
 
 #[test]
@@ -48,7 +61,7 @@ fn same_seed_gives_the_same_run() {
 
 #[test]
 fn failure_names_the_seed_and_the_time() {
-    let failure = run_with(4711, |_| |_, _| Step::default()).unwrap_err();
+    let failure = failure_with(|_, step| *step = Step::default());
 
     assert_eq!(failure.seed, 4711);
     assert!(failure.at > Duration::ZERO);

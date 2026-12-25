@@ -4,6 +4,7 @@ use std::time::Duration;
 use samtis_core::{Action, BLOCK_SIZE, Block, Core, Event, Input, ReadId, Step};
 
 use crate::checker::{Checker, Problem};
+use crate::program::Program;
 use crate::random::Random;
 
 const PAGE_SIZE: u64 = 4096;
@@ -148,12 +149,8 @@ impl World {
         Ok(())
     }
 
-    fn run(
-        mut self,
-        seed: u64,
-        handle: &mut dyn FnMut(Duration, Input) -> Step,
-    ) -> Result<Vec<Event>, Failure> {
-        match self.play(handle) {
+    fn run(mut self, seed: u64, program: &mut dyn Program) -> Result<Vec<Event>, Failure> {
+        match self.play(program) {
             Ok(()) => Ok(self.events),
             Err(problem) => Err(Failure {
                 seed,
@@ -163,26 +160,19 @@ impl World {
         }
     }
 
-    fn play(&mut self, handle: &mut dyn FnMut(Duration, Input) -> Step) -> Result<(), Problem> {
+    fn play(&mut self, program: &mut dyn Program) -> Result<(), Problem> {
+        program.start(self.image_size(), Vec::new());
         while let Some(input) = self.next_input() {
-            self.follow(handle(self.now, input))?;
+            self.follow(program.handle(self.now, input))?;
         }
         self.checker.finished()
     }
 }
 
 pub fn run(seed: u64) -> Result<Vec<Event>, Failure> {
-    run_with(seed, |image_size| {
-        let mut core = Core::new(image_size);
-        move |now, input| core.handle(now, input)
-    })
+    run_with(seed, &mut Core::new(0))
 }
 
-pub fn run_with<Handle>(seed: u64, start: impl FnOnce(u64) -> Handle) -> Result<Vec<Event>, Failure>
-where
-    Handle: FnMut(Duration, Input) -> Step,
-{
-    let world = World::new(seed);
-    let mut handle = start(world.image_size());
-    world.run(seed, &mut handle)
+pub fn run_with(seed: u64, program: &mut dyn Program) -> Result<Vec<Event>, Failure> {
+    World::new(seed).run(seed, program)
 }
