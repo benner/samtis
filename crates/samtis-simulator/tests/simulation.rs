@@ -25,8 +25,8 @@ struct Damaged<Damage> {
 }
 
 impl<Damage: FnMut(Input, &mut Step)> Program for Damaged<Damage> {
-    fn start(&mut self, image_size: u64, saved: Vec<Block>) {
-        self.core.start(image_size, saved);
+    fn start(&mut self, image_sizes: &[u64], saved: Vec<Block>) {
+        self.core.start(image_sizes, saved);
     }
 
     fn handle(&mut self, now: Duration, input: Input) -> Step {
@@ -283,8 +283,8 @@ fn second_sync_during_a_sync_is_found() {
 struct ForgetsSavedBlocks(Core);
 
 impl Program for ForgetsSavedBlocks {
-    fn start(&mut self, image_size: u64, _saved: Vec<Block>) {
-        self.0.start(image_size, Vec::new());
+    fn start(&mut self, image_sizes: &[u64], _saved: Vec<Block>) {
+        self.0.start(image_sizes, Vec::new());
     }
 
     fn handle(&mut self, now: Duration, input: Input) -> Step {
@@ -310,9 +310,9 @@ struct HidesFetchesUntilRestart {
 }
 
 impl Program for HidesFetchesUntilRestart {
-    fn start(&mut self, image_size: u64, saved: Vec<Block>) {
+    fn start(&mut self, image_sizes: &[u64], saved: Vec<Block>) {
         self.starts += 1;
-        self.core.start(image_size, saved);
+        self.core.start(image_sizes, saved);
     }
 
     fn handle(&mut self, now: Duration, input: Input) -> Step {
@@ -348,12 +348,13 @@ fn fetch_event_that_is_missing_before_a_crash_is_found() {
 #[test]
 fn run_follows_the_given_conditions() {
     let conditions = Conditions {
-        image_size: 10 * BLOCK_SIZE,
+        image_sizes: vec![10 * BLOCK_SIZE],
         delay: Duration::from_millis(40),
         bytes_per_second: BLOCK_SIZE * 100,
         in_background: false,
         reads: vec![PlannedRead {
             at: Duration::from_secs(1),
+            image: IMAGE,
             offset: BLOCK_SIZE,
             length: BLOCK_SIZE,
         }],

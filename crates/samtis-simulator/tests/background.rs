@@ -16,7 +16,7 @@ const BLOCK_COUNT: u64 = 1_024;
 
 fn conditions(reads: Vec<PlannedRead>) -> Conditions {
     Conditions {
-        image_size: BLOCK_COUNT * BLOCK_SIZE,
+        image_sizes: vec![BLOCK_COUNT * BLOCK_SIZE],
         delay: DELAY,
         bytes_per_second: BYTES_PER_SECOND,
         in_background: true,
@@ -29,6 +29,7 @@ fn scattered_reads(run: u64) -> Vec<PlannedRead> {
     (1..=100)
         .map(|read| PlannedRead {
             at: Duration::from_millis(read * 150 + run * 13),
+            image: IMAGE,
             offset: (run * 97 + read * 611) % BLOCK_COUNT * BLOCK_SIZE,
             length: BLOCK_SIZE,
         })
@@ -84,8 +85,8 @@ struct Damaged<Damage> {
 }
 
 impl<Damage: FnMut(&mut Step)> Program for Damaged<Damage> {
-    fn start(&mut self, image_size: u64, saved: Vec<Block>) {
-        self.core.start(image_size, saved);
+    fn start(&mut self, image_sizes: &[u64], saved: Vec<Block>) {
+        self.core.start(image_sizes, saved);
     }
 
     fn handle(&mut self, now: Duration, input: Input) -> Step {

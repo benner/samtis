@@ -13,7 +13,7 @@ pub enum Crash {
     PowerLoss,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct Interrupted {
     pub write: bool,
     pub sync: bool,
@@ -133,10 +133,17 @@ pub(crate) fn bytes_of(block: Block, image_size: usize) -> Range<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::numbered;
+    use samtis_core::ImageId;
 
-    const FIRST: Block = numbered(0);
-    const SECOND: Block = numbered(1);
+    const IMAGE: ImageId = ImageId(0);
+    const FIRST: Block = Block {
+        image: IMAGE,
+        number: 0,
+    };
+    const SECOND: Block = Block {
+        image: IMAGE,
+        number: 1,
+    };
     const IMAGE_SIZE: usize = 2 * BLOCK_SIZE as usize;
 
     fn write(disk: &mut Disk, block: Block) {
