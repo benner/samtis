@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use samtis_core::{BLOCK_SIZE, ImageId, SAVE_INTERVAL, SPEED_INTERVAL};
+use samtis_core::{BLOCK_SIZE, Block, ImageId, SAVE_INTERVAL, SPEED_INTERVAL};
 
 use crate::disk::Crash;
 use crate::random::Random;
@@ -36,6 +36,12 @@ pub struct DelayChange {
     pub delay: Duration,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct BadBlock {
+    pub block: Block,
+    pub bad_answers: u32,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Conditions {
     pub image_sizes: Vec<u64>,
@@ -50,6 +56,7 @@ pub struct Conditions {
     pub crashes: Vec<(Duration, Crash)>,
     pub cuts: Vec<Cut>,
     pub failures: Vec<(Duration, ImageId)>,
+    pub bad_blocks: Vec<BadBlock>,
 }
 
 impl Conditions {
@@ -84,6 +91,7 @@ impl Conditions {
             crashes: Vec::new(),
             cuts: Vec::new(),
             failures: Vec::new(),
+            bad_blocks: Vec::new(),
         };
         let mut at = Duration::ZERO;
         for _ in 0..random.number(1..=60) {
@@ -134,6 +142,15 @@ impl Conditions {
             let image = ImageId(random.number(0..=image_count - 1) as usize);
             let at = random.microseconds(0..=end.as_micros() as u64);
             conditions.failures.push((at, image));
+        }
+        for _ in 0..random.number(0..=3) * random.number(0..=1) {
+            let image = ImageId(random.number(0..=image_count - 1) as usize);
+            let block_count = conditions.image_sizes[image.0].div_ceil(BLOCK_SIZE);
+            let number = random.number(0..=block_count - 1);
+            conditions.bad_blocks.push(BadBlock {
+                block: Block { image, number },
+                bad_answers: random.number(1..=7) as u32,
+            });
         }
         if random.number(0..=3) == 0 {
             conditions.speed_change = Some(SpeedChange {

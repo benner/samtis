@@ -2,6 +2,7 @@ use core::ops::Range;
 
 use crate::block_set::BlockSet;
 use crate::lost_line::{LostLine, Trust};
+use crate::rejections::Rejections;
 use crate::saver::Saver;
 use crate::silence::Silence;
 use crate::{BLOCK_SIZE, Block, ImageId};
@@ -10,6 +11,8 @@ pub(crate) struct Image {
     id: ImageId,
     size: u64,
     pub(crate) here: BlockSet,
+    pub(crate) unreadable: BlockSet,
+    pub(crate) rejections: Rejections,
     pub(crate) saver: Saver,
     pub(crate) next_in_background: u64,
     pub(crate) lost_line: Option<LostLine>,
@@ -24,6 +27,8 @@ impl Image {
             id,
             size,
             here: BlockSet::new(size.div_ceil(BLOCK_SIZE)),
+            unreadable: BlockSet::new(size.div_ceil(BLOCK_SIZE)),
+            rejections: Rejections::default(),
             saver: Saver::new(id),
             next_in_background: 0,
             lost_line: None,
@@ -43,6 +48,12 @@ impl Image {
 
     pub(crate) fn is_open(&self, block: Block) -> bool {
         !self.here.contains(block)
+            && !self.unreadable.contains(block)
+            && !self.rejections.is_paused(block.number)
+    }
+
+    pub(crate) fn return_to_background(&mut self, number: u64) {
+        self.next_in_background = self.next_in_background.min(number);
     }
 
     pub(crate) fn find_background_work(&mut self, is_pending: impl Fn(&Block) -> bool) -> bool {

@@ -2,8 +2,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use samtis_core::{
-    Action, BLOCK_SIZE, Block, Event, EventKind, ImageId, Input, LONGEST_CONNECT_PAUSE,
-    ROUND_TRIP_INTERVAL, SILENCE_LIMIT,
+    Action, BLOCK_ATTEMPTS, BLOCK_SIZE, Block, Event, EventKind, ImageId, Input,
+    LONGEST_CONNECT_PAUSE, ROUND_TRIP_INTERVAL, SILENCE_LIMIT,
 };
 
 use crate::checker::Problem;
@@ -89,18 +89,23 @@ impl Telemetry {
                 offset,
                 length,
             }),
-            Input::BlockFetched(block) if !self.has_line(block.image) => {
+            Input::BlockFetched(block) | Input::BlockRejected(block)
+                if !self.has_line(block.image) =>
+            {
                 Some(EventKind::LateBlockIgnored(block))
             }
             Input::BlockFetched(block) => {
                 self.round_trip = now - self.requested.remove(&block).unwrap_or(now);
                 self.attempts_without_a_block.remove(&block.image);
-                if self.is_on_the_way(block.image) {
-                    self.silent_since.insert(block.image, now);
-                } else {
-                    self.silent_since.remove(&block.image);
-                }
+                self.answer_arrived(now, block.image);
                 Some(EventKind::BlockFetched(block))
+            }
+            Input::BlockRejected(block) => {
+                self.requested.remove(&block);
+                self.not_written.remove(&block);
+                self.background_block_gone(block);
+                self.answer_arrived(now, block.image);
+                None
             }
             Input::BlockWritten(block) => {
                 self.not_written.remove(&block);
@@ -155,6 +160,22 @@ impl Telemetry {
             Input::Woke => None,
         };
         self.expected = expected.into_iter().collect();
+    }
+
+    pub(crate) fn block_rejected(&mut self, block: Block, attempt: u32) {
+        self.expected
+            .push(EventKind::BlockRejected { block, attempt });
+        if attempt == BLOCK_ATTEMPTS {
+            self.expected.push(EventKind::BlockUnreadable(block));
+        }
+    }
+
+    fn answer_arrived(&mut self, now: Duration, image: ImageId) {
+        if self.is_on_the_way(image) {
+            self.silent_since.insert(image, now);
+        } else {
+            self.silent_since.remove(&image);
+        }
     }
 
     fn line_lost(&mut self, now: Duration, image: ImageId) -> EventKind {
@@ -277,6 +298,8 @@ impl Telemetry {
             | EventKind::BlockWritten(_)
             | EventKind::LineLost { .. }
             | EventKind::LateBlockIgnored(_)
+            | EventKind::BlockRejected { .. }
+            | EventKind::BlockUnreadable(_)
             | EventKind::ImageFailed { .. }
             | EventKind::LineSilent { .. }
             | EventKind::ConnectStarted { .. }

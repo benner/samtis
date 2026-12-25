@@ -215,6 +215,37 @@ fn seeds_reach_lost_lines_at_every_moment() {
 }
 
 #[test]
+fn seeds_reach_bad_answers_at_every_moment() {
+    let mut reached = [0; 6];
+    for run in RUNS.iter() {
+        let (mut unreadable, mut rejected) = (BTreeSet::new(), BTreeSet::new());
+        let mut failed_at = None;
+        for event in &run.events {
+            match event.kind {
+                EventKind::BlockRejected { block, attempt } => {
+                    reached[attempt as usize - 1] += 1;
+                    rejected.insert(block);
+                }
+                EventKind::BlockUnreadable(block) => {
+                    unreadable.insert(block);
+                    failed_at = Some(event.at);
+                }
+                EventKind::ReadFailed { .. } => {
+                    reached[3] += u64::from(failed_at == Some(event.at))
+                }
+                EventKind::BlockFetched(block) => {
+                    reached[4] += u64::from(unreadable.remove(&block));
+                    reached[5] += u64::from(rejected.remove(&block));
+                }
+                _ => {}
+            }
+        }
+    }
+
+    assert!(reached.iter().all(|&count| count > 20), "{reached:?}");
+}
+
+#[test]
 fn same_seed_gives_the_same_run() {
     assert_eq!(run(4711), run(4711));
     assert_ne!(run(4711), run(4712));
@@ -354,7 +385,9 @@ fn block_added_to_the_map_before_its_sync_is_found() {
 fn block_that_is_never_saved_is_found() {
     let problem = problem_with(|_, step| {
         step.actions
-            .retain(|action| !matches!(action, Action::WakeAt(_)));
+            .retain(|action| !matches!(action, Action::SyncData(_)));
+        step.events
+            .retain(|event| !matches!(event.kind, EventKind::SaveStarted { .. }));
     });
 
     assert!(matches!(problem, Problem::NeverSaved(_)), "{problem:?}");
@@ -467,6 +500,7 @@ fn run_follows_the_given_conditions() {
         crashes: vec![(Duration::from_secs(20), Crash::Kill)],
         cuts: Vec::new(),
         failures: Vec::new(),
+        bad_blocks: Vec::new(),
     };
 
     let report = run_in(&conditions, 1, &mut Core::new(&[])).unwrap();
@@ -705,6 +739,7 @@ fn one_image(reads: &[(u64, u64, u64)], crash: Option<(u64, Crash)>) -> Conditio
         crashes: crashes.collect(),
         cuts: Vec::new(),
         failures: Vec::new(),
+        bad_blocks: Vec::new(),
     }
 }
 

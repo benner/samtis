@@ -8,6 +8,7 @@ mod core;
 mod image;
 mod lost_line;
 mod message;
+mod rejections;
 mod saver;
 mod silence;
 
@@ -18,6 +19,8 @@ pub use crate::message::{Action, Block, Event, EventKind, ImageId, Input, ReadId
 
 pub const BLOCK_SIZE: u64 = 64 * 1024;
 pub const BACKGROUND_QUEUE_TIME: Duration = Duration::from_millis(500);
+pub const BLOCK_ATTEMPTS: u32 = 3;
+pub const RETRY_PAUSE: Duration = Duration::from_secs(1);
 pub const LONGEST_CONNECT_PAUSE: Duration = Duration::from_secs(60);
 pub const READ_TIME_LIMIT: Duration = Duration::from_secs(60);
 pub const ROUND_TRIP_INTERVAL: Duration = Duration::from_secs(30);
