@@ -303,7 +303,11 @@ impl Program for HidesFetchesUntilRestart {
     fn handle(&mut self, now: Duration, input: Input) -> Step {
         let mut step = self.core.handle(now, input);
         step.events.retain(|event| {
-            self.starts > 1 || !matches!(event.kind, EventKind::FetchRequested { .. })
+            let is_fetch = matches!(
+                event.kind,
+                EventKind::FetchRequested { .. } | EventKind::BackgroundRequested { .. }
+            );
+            self.starts > 1 || !is_fetch
         });
         step
     }

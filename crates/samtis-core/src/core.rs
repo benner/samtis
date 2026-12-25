@@ -4,6 +4,7 @@ use alloc::vec::Vec;
 use core::ops::Range;
 use core::time::Duration;
 
+use crate::background::Background;
 use crate::block_set::BlockSet;
 use crate::saver::Saver;
 use crate::{Action, BLOCK_SIZE, Block, EventKind, Input, ReadId, Step, Waited};
@@ -16,6 +17,7 @@ enum Stage {
 
 struct PendingBlock {
     stage: Stage,
+    in_background: bool,
     readers: Vec<ReadId>,
 }
 
@@ -44,6 +46,7 @@ pub struct Core {
     pending_blocks: BTreeMap<Block, PendingBlock>,
     pending_reads: BTreeMap<ReadId, PendingRead>,
     saver: Saver,
+    background: Option<Background>,
 }
 
 impl Core {
@@ -62,6 +65,7 @@ impl Core {
             pending_blocks: BTreeMap::new(),
             pending_reads: BTreeMap::new(),
             saver: Saver::default(),
+            background: None,
         }
     }
 
@@ -73,12 +77,16 @@ impl Core {
                 offset,
                 length,
             } => self.read_arrived(now, read, offset, length, &mut step),
+            Input::BackgroundStarted => {
+                self.background.get_or_insert_default();
+            }
             Input::BlockFetched(block) => self.block_fetched(now, block, &mut step),
             Input::BlockWritten(block) => self.block_written(now, block, &mut step),
             Input::DataSynced => self.saver.data_synced(now, &mut step),
             Input::AddedToMap => self.saver.added_to_map(now, &mut step),
             Input::Woke => self.saver.start_if_due(now, &mut step),
         }
+        self.fetch_in_background(now, &mut step);
         step
     }
 
@@ -120,6 +128,7 @@ impl Core {
                     block,
                     PendingBlock {
                         stage: Stage::Fetching,
+                        in_background: false,
                         readers: vec![read],
                     },
                 );
@@ -131,6 +140,44 @@ impl Core {
         let previous = self.pending_reads.insert(read, pending_read);
         assert!(previous.is_none(), "{read:?} is already waiting");
         self.answer_if_ready(now, read, step);
+    }
+
+    fn fetch_in_background(&mut self, now: Duration, step: &mut Step) {
+        let Some(background) = &mut self.background else {
+            return;
+        };
+        let block_count = self.image_size.div_ceil(BLOCK_SIZE);
+        if self.pending_reads.values().any(|read| read.fetching > 0) {
+            background.hold(now, block_count, step);
+            return;
+        }
+        background.release(now, step);
+        while let Some(piece) = background.next_piece(now, block_count, |block| {
+            !self.here.contains(Block(block)) && !self.pending_blocks.contains_key(&Block(block))
+        }) {
+            let first = Block(piece.start);
+            let count = piece.end - piece.start;
+            for block in piece {
+                self.pending_blocks.insert(
+                    Block(block),
+                    PendingBlock {
+                        stage: Stage::Fetching,
+                        in_background: true,
+                        readers: Vec::new(),
+                    },
+                );
+            }
+            step.actions
+                .push(Action::FetchInBackground { first, count });
+            step.report(
+                now,
+                EventKind::BackgroundRequested {
+                    first,
+                    count,
+                    in_flight: background.in_flight(),
+                },
+            );
+        }
     }
 
     fn block_fetched(&mut self, now: Duration, block: Block, step: &mut Step) {
@@ -148,6 +195,13 @@ impl Core {
         }
         step.actions.push(Action::Write(block));
         step.report(now, EventKind::BlockFetched(block));
+        if let Some(background) = &mut self.background {
+            let length = BLOCK_SIZE.min(self.image_size - block.0 * BLOCK_SIZE);
+            background.measure(now, length, step);
+            if pending_block.in_background {
+                background.block_arrived();
+            }
+        }
     }
 
     fn block_written(&mut self, now: Duration, block: Block, step: &mut Step) {

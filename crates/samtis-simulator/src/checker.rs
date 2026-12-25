@@ -67,6 +67,14 @@ impl Checker {
         }
     }
 
+    pub(crate) fn fetch_requested_in_background(&mut self, block: Block) -> Result<(), Problem> {
+        if self.requested.insert(block) {
+            Ok(())
+        } else {
+            Err(Problem::FetchedTwice(block))
+        }
+    }
+
     pub(crate) fn block_fetched(&mut self, now: Duration, block: Block) {
         self.fetched.insert(block, now);
     }
@@ -107,6 +115,11 @@ impl Checker {
         match event.kind {
             EventKind::FetchRequested { block, .. } => {
                 self.reported_requests.insert(block);
+                Ok(())
+            }
+            EventKind::BackgroundRequested { first, count, .. } => {
+                let blocks = (first.0..first.0 + count).map(Block);
+                self.reported_requests.extend(blocks);
                 Ok(())
             }
             EventKind::ReadAnswered { read, waited } => self.answer_reported(read, waited),
