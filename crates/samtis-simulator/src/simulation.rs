@@ -40,6 +40,7 @@ enum Happening {
     Input(Input),
     Crash(Crash),
     Cut(Cut),
+    Failure(ImageId),
     DelayChange(DelayChange),
 }
 
@@ -49,6 +50,7 @@ enum Connection {
     Silent,
     Lost,
     Connecting,
+    Failed,
 }
 
 #[derive(Clone, Copy)]
@@ -143,6 +145,9 @@ impl World {
         for &cut in &conditions.cuts {
             world.schedule_happening(cut.at, Happening::Cut(cut));
         }
+        for &(at, image) in &conditions.failures {
+            world.schedule_happening(at, Happening::Failure(image));
+        }
         for &change in &conditions.delay_changes {
             world.schedule_happening(change.at, Happening::DelayChange(change));
         }
@@ -211,6 +216,10 @@ impl World {
                 self.checker.line_lost(self.now, image)?;
             }
             Input::ConnectFailed(image) => self.servers[image.0].connection = Connection::Lost,
+            Input::ImageFailed(image) => {
+                self.servers[image.0].connection = Connection::Failed;
+                self.checker.image_failed(self.now, image)?;
+            }
             Input::LineReady(image) => {
                 self.servers[image.0].connection = Connection::Ready;
                 self.checker.line_ready(image);
@@ -224,7 +233,7 @@ impl World {
         let server = &mut self.servers[cut.image.0];
         server.away_until = server.away_until.max(self.now + cut.lasts);
         let input = match server.connection {
-            Connection::Lost => return None,
+            Connection::Lost | Connection::Failed => return None,
             Connection::Connecting => Input::ConnectFailed(cut.image),
             Connection::Ready if cut.is_silent => {
                 server.connection = Connection::Silent;
@@ -235,15 +244,20 @@ impl World {
             }
             Connection::Ready | Connection::Silent => Input::LineLost(cut.image),
         };
+        self.close_connection(cut.image);
+        Some(input)
+    }
+
+    fn close_connection(&mut self, closed: ImageId) {
         let mut late_blocks = Vec::new();
         self.schedule.retain(|_, happening| match happening {
-            Happening::Input(Input::BlockFetched(block)) if block.image == cut.image => {
+            Happening::Input(Input::BlockFetched(block)) if block.image == closed => {
                 late_blocks.push(*block);
                 false
             }
             Happening::Input(
                 Input::ConnectFailed(image) | Input::LineReady(image) | Input::LineLost(image),
-            ) => *image != cut.image,
+            ) => *image != closed,
             _ => true,
         });
         for block in late_blocks {
@@ -252,7 +266,6 @@ impl World {
                 self.schedule(arrived, Input::BlockFetched(block));
             }
         }
-        Some(input)
     }
 
     fn connect(&mut self, image: ImageId) -> Result<(), Problem> {
@@ -285,6 +298,7 @@ impl World {
                 happening,
                 Happening::Crash(_)
                     | Happening::Cut(_)
+                    | Happening::Failure(_)
                     | Happening::DelayChange(_)
                     | Happening::Input(Input::ReadArrived { .. })
             )
@@ -311,6 +325,11 @@ impl World {
         }
         for position in 0..self.servers.len() {
             let server = &mut self.servers[position];
+            if server.connection == Connection::Failed {
+                server.connection = Connection::Ready;
+                self.schedule_happening(self.now, Happening::Failure(ImageId(position)));
+                continue;
+            }
             server.connection = Connection::Ready;
             if server.away_until > self.now {
                 let cut = Cut {
@@ -404,6 +423,10 @@ impl World {
                     if let Some(input) = self.cut(cut) {
                         self.give(input, program)?;
                     }
+                }
+                Some(Happening::Failure(image)) => {
+                    self.close_connection(image);
+                    self.give(Input::ImageFailed(image), program)?;
                 }
                 Some(Happening::DelayChange(change)) => {
                     self.servers[change.image.0].delay = change.delay;

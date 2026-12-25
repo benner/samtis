@@ -75,6 +75,7 @@ struct Progress {
     block_count: u64,
     first_missing: u64,
     is_lost: bool,
+    has_failed: bool,
     lost_since: Duration,
 }
 
@@ -102,6 +103,7 @@ impl Checker {
             block_count: size.div_ceil(BLOCK_SIZE),
             first_missing: 0,
             is_lost: false,
+            has_failed: false,
             lost_since: Duration::ZERO,
         });
         Self {
@@ -209,6 +211,9 @@ impl Checker {
 
     fn fails_at(&self, read: &Read) -> Option<Duration> {
         let progress = &self.images[read.image.0];
+        if progress.has_failed && self.is_missing_blocks(read) {
+            return Some(progress.lost_since.max(read.arrived));
+        }
         let may_fail = self.reads_may_fail && progress.is_lost && self.is_missing_blocks(read);
         may_fail.then(|| {
             progress
@@ -253,6 +258,11 @@ impl Checker {
         progress.is_lost = true;
         progress.lost_since = now;
         Ok(())
+    }
+
+    pub(crate) fn image_failed(&mut self, now: Duration, image: ImageId) -> Result<(), Problem> {
+        self.images[image.0].has_failed = true;
+        self.line_lost(now, image)
     }
 
     pub(crate) fn line_ready(&mut self, image: ImageId) {
@@ -414,6 +424,7 @@ impl Checker {
         for progress in &mut self.images {
             progress.first_missing = 0;
             progress.is_lost = false;
+            progress.has_failed = false;
         }
         self.requested.clone_from(map);
         self.reported_requests.clone_from(map);
@@ -426,7 +437,11 @@ impl Checker {
         in_background: bool,
     ) -> Result<(), Problem> {
         self.everything_is_reported()?;
-        if let Some(position) = self.images.iter().position(|progress| progress.is_lost) {
+        if let Some(position) = self
+            .images
+            .iter()
+            .position(|progress| progress.is_lost && !progress.has_failed)
+        {
             return Err(Problem::NeverConnected(ImageId(position)));
         }
         if in_background && let Some(block) = self.first_missing() {

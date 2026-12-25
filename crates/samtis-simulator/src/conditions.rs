@@ -49,6 +49,7 @@ pub struct Conditions {
     pub reads: Vec<PlannedRead>,
     pub crashes: Vec<(Duration, Crash)>,
     pub cuts: Vec<Cut>,
+    pub failures: Vec<(Duration, ImageId)>,
 }
 
 impl Conditions {
@@ -82,6 +83,7 @@ impl Conditions {
             reads: Vec::new(),
             crashes: Vec::new(),
             cuts: Vec::new(),
+            failures: Vec::new(),
         };
         let mut at = Duration::ZERO;
         for _ in 0..random.number(1..=60) {
@@ -127,6 +129,11 @@ impl Conditions {
                     });
                 }
             }
+        }
+        if random.number(0..=7) == 0 {
+            let image = ImageId(random.number(0..=image_count - 1) as usize);
+            let at = random.microseconds(0..=end.as_micros() as u64);
+            conditions.failures.push((at, image));
         }
         if random.number(0..=3) == 0 {
             conditions.speed_change = Some(SpeedChange {

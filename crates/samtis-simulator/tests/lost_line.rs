@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use samtis_core::{
@@ -35,6 +35,7 @@ fn conditions(cuts: &[(u64, u64)]) -> Conditions {
         reads: Vec::new(),
         crashes: Vec::new(),
         cuts: cuts.collect(),
+        failures: Vec::new(),
     }
 }
 
@@ -351,6 +352,53 @@ fn disconnect_of_a_working_line_is_found() {
         }
     });
     assert_eq!(problem, Problem::DisconnectedTooEarly(DISK_C));
+}
+
+fn failing_image() -> Conditions {
+    Conditions {
+        failures: vec![(milliseconds(600), DISK_C)],
+        reads: vec![read(550, DISK_C, 90), read(2_000, DISK_C, 91)],
+        crashes: vec![(milliseconds(1_500), Crash::Kill)],
+        ..conditions(&[(500, 5_000)])
+    }
+}
+
+#[test]
+fn failed_image_stays_failed_and_the_other_one_is_completed() {
+    let report = run_in(&failing_image(), 1, &mut Core::new(&[])).unwrap();
+
+    let blocks_of_d = kinds(&report).filter_map(|kind| match kind {
+        EventKind::BlockWritten(block) if block.image == DISK_D => Some(block),
+        _ => None,
+    });
+    let count = |wanted: fn(&EventKind) -> bool| kinds(&report).filter(wanted).count();
+    assert_eq!(
+        blocks_of_d.collect::<BTreeSet<_>>().len() as u64,
+        BLOCK_COUNT
+    );
+    assert_eq!(
+        count(|kind| matches!(kind, EventKind::ImageFailed { .. })),
+        2
+    );
+    assert_eq!(
+        count(|kind| matches!(kind, EventKind::ReadFailed { .. })),
+        2
+    );
+}
+
+#[test]
+fn read_of_a_failed_image_that_does_not_fail_at_once_is_found() {
+    let core = Core::new(&[]);
+    let damage = |_, step: &mut Step| {
+        step.actions
+            .retain(|action| !matches!(action, Action::Fail(_)));
+        step.events
+            .retain(|event| !matches!(event.kind, EventKind::ReadFailed { .. }));
+    };
+    let failure = run_in(&failing_image(), 1, &mut Damaged { core, damage }).unwrap_err();
+
+    assert_eq!(failure.at, milliseconds(600));
+    assert_eq!(failure.problem, Problem::WaitedTooLong(ReadId(0)));
 }
 
 #[test]
