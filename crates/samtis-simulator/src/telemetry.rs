@@ -3,7 +3,7 @@ use std::time::Duration;
 
 use samtis_core::{
     Action, BLOCK_SIZE, Block, Event, EventKind, ImageId, Input, LONGEST_CONNECT_PAUSE,
-    ROUND_TRIP_INTERVAL,
+    ROUND_TRIP_INTERVAL, SILENCE_LIMIT,
 };
 
 use crate::checker::Problem;
@@ -46,6 +46,7 @@ pub(crate) struct Telemetry {
     fastest: u64,
     expected: Vec<EventKind>,
     lost_lines: BTreeMap<ImageId, LostLine>,
+    silent_since: BTreeMap<ImageId, Duration>,
     attempts_without_a_block: BTreeMap<ImageId, (Duration, u32)>,
     requested: BTreeMap<Block, Duration>,
     not_written: BTreeSet<Block>,
@@ -93,6 +94,11 @@ impl Telemetry {
             Input::BlockFetched(block) => {
                 self.round_trip = now - self.requested.remove(&block).unwrap_or(now);
                 self.attempts_without_a_block.remove(&block.image);
+                if self.is_on_the_way(block.image) {
+                    self.silent_since.insert(block.image, now);
+                } else {
+                    self.silent_since.remove(&block.image);
+                }
                 Some(EventKind::BlockFetched(block))
             }
             Input::BlockWritten(block) => {
@@ -157,6 +163,7 @@ impl Telemetry {
         };
         lost_line.connect_at += lost_line.pause();
         self.lost_lines.insert(image, lost_line);
+        self.silent_since.remove(&image);
         let is_lost = |block: &Block, _: &mut Duration| block.image == image;
         let mut blocks = 0;
         let lost: Vec<Block> = self
@@ -177,17 +184,27 @@ impl Telemetry {
         self.blocks_not_written = self.blocks_not_written.saturating_sub(gone);
     }
 
-    pub(crate) fn action(&mut self, now: Duration, action: &Action) {
+    fn is_on_the_way(&self, image: ImageId) -> bool {
+        self.requested.keys().any(|block| block.image == image)
+    }
+
+    fn requested(&mut self, now: Duration, block: Block) {
+        if !self.is_on_the_way(block.image) {
+            self.silent_since.insert(block.image, now);
+        }
+        self.requested.insert(block, now);
+        self.not_written.insert(block);
+    }
+
+    pub(crate) fn action(&mut self, now: Duration, action: &Action) -> Result<(), Problem> {
         match action {
             Action::Fetch(block) => {
-                self.not_written.insert(*block);
-                self.requested.insert(*block, now);
+                self.requested(now, *block);
             }
             Action::FetchInBackground { first, count } => {
                 for number in first.number..first.number + count {
                     let block = Block { number, ..*first };
-                    self.requested.insert(block, now);
-                    self.not_written.insert(block);
+                    self.requested(now, block);
                     self.in_background.insert(block);
                 }
             }
@@ -216,8 +233,20 @@ impl Telemetry {
                     });
                 }
             }
+            Action::Disconnect(image) => {
+                let since = self.silent_since.remove(image).unwrap_or(now);
+                let silent_for = now - since;
+                if silent_for < SILENCE_LIMIT {
+                    return Err(Problem::DisconnectedTooEarly(*image));
+                }
+                self.expected.push(EventKind::LineSilent {
+                    image: *image,
+                    silent_for,
+                });
+            }
             Action::Write(_) | Action::Answer(_) | Action::Fail(_) | Action::WakeAt(_) => {}
         }
+        Ok(())
     }
 
     pub(crate) fn event(
@@ -232,6 +261,7 @@ impl Telemetry {
             | EventKind::BlockWritten(_)
             | EventKind::LineLost { .. }
             | EventKind::LateBlockIgnored(_)
+            | EventKind::LineSilent { .. }
             | EventKind::ConnectStarted { .. }
             | EventKind::ConnectFailed { .. }
             | EventKind::LineRestored { .. }
@@ -286,7 +316,26 @@ impl Telemetry {
         }
     }
 
-    pub(crate) fn step_finished(&self, background_state: BackgroundState) -> Result<(), Problem> {
+    pub(crate) fn run_finished(&self) -> Result<(), Problem> {
+        match self.silent_since.first_key_value() {
+            Some((image, _)) => Err(Problem::SilentTooLong(*image)),
+            None => Ok(()),
+        }
+    }
+
+    pub(crate) fn step_finished(
+        &self,
+        now: Duration,
+        background_state: BackgroundState,
+    ) -> Result<(), Problem> {
+        let is_overdue = |since: Duration| now - since > SILENCE_LIMIT;
+        if let Some((image, _)) = self
+            .silent_since
+            .iter()
+            .find(|(_, since)| is_overdue(**since))
+        {
+            return Err(Problem::SilentTooLong(*image));
+        }
         if let Some(expected) = self.expected.first() {
             return Err(Problem::EventMissing(*expected));
         }

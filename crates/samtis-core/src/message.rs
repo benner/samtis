@@ -43,6 +43,7 @@ pub enum Action {
     AddToMap { image: ImageId, blocks: Vec<Block> },
     WakeAt(Duration),
     Connect(ImageId),
+    Disconnect(ImageId),
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -85,6 +86,10 @@ pub enum EventKind {
     LineLost {
         image: ImageId,
         blocks: u64,
+    },
+    LineSilent {
+        image: ImageId,
+        silent_for: Duration,
     },
     ConnectStarted {
         image: ImageId,

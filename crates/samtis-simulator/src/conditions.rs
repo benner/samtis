@@ -20,6 +20,7 @@ pub struct Cut {
     pub at: Duration,
     pub image: ImageId,
     pub lasts: Duration,
+    pub is_silent: bool,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -67,7 +68,7 @@ impl Conditions {
         let longest_delay = [600_000, 60_000][random.number(0..=4).min(1) as usize];
         let image_count = random.number(1..=3);
         let (largest_image, fastest_line) =
-            [(400, 30_000_000), (20, 10_000_000)][random.number(0..=14).min(1) as usize];
+            [(400, 30_000_000), (20, 10_000_000)][random.number(0..=9).min(1) as usize];
         let image_sizes = (0..image_count).map(|_| random.number(1..=largest_image * BLOCK_SIZE));
         let mut conditions = Self {
             image_sizes: image_sizes.collect(),
@@ -104,10 +105,12 @@ impl Conditions {
         }
         for _ in 0..random.number(0..=2) {
             let longest_cut = [200_000_000, 3_000_000][random.number(0..=4).min(1) as usize];
+            let last_moment = end.as_micros() as u64 / [1, 8][random.number(0..=1) as usize];
             conditions.cuts.push(Cut {
-                at: random.microseconds(0..=end.as_micros() as u64),
+                at: random.microseconds(0..=last_moment),
                 image: ImageId(random.number(0..=image_count - 1) as usize),
                 lasts: random.microseconds(0..=longest_cut),
+                is_silent: random.number(0..=2) == 0,
             });
         }
         for image in 0..conditions.image_sizes.len() {

@@ -25,6 +25,15 @@ fn read(read: u64, first: u64, count: u64) -> Input {
     }
 }
 
+fn without_timers(step: &Step) -> Vec<Action> {
+    let is_timer = |action: &&Action| matches!(action, Action::WakeAt(_));
+    let actions = step.actions.iter();
+    actions
+        .filter(|action| !is_timer(action))
+        .cloned()
+        .collect()
+}
+
 fn failed(step: &Step) -> Vec<ReadId> {
     let reads = step.actions.iter().filter_map(|action| match action {
         Action::Fail(read) => Some(*read),
@@ -108,7 +117,7 @@ fn block_of_a_failed_read_goes_to_the_reads_that_are_left_or_the_background() {
         block: numbered(1),
         read: ReadId(2),
     };
-    assert_eq!(ready.actions, [Action::Fetch(numbered(1))]);
+    assert_eq!(without_timers(&ready), [Action::Fetch(numbered(1))]);
     assert!(ready.events.iter().any(|event| event.kind == requested));
     assert!(
         fetched
@@ -129,5 +138,5 @@ fn read_waits_for_good_when_asked_to() {
 
     assert_eq!(lost.actions, [Action::WakeAt(at(1))]);
     assert_eq!(failed(&woke), []);
-    assert_eq!(ready.actions, [Action::Fetch(numbered(7))]);
+    assert_eq!(without_timers(&ready), [Action::Fetch(numbered(7))]);
 }

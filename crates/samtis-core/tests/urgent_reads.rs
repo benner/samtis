@@ -52,7 +52,10 @@ fn missing_block_is_fetched_written_and_then_answered() {
     let fetched = core.handle(at(250), Input::BlockFetched(numbered(3)));
     let written = core.handle(at(251), Input::BlockWritten(numbered(3)));
 
-    assert_eq!(arrived.actions, [Action::Fetch(numbered(3))]);
+    assert_eq!(
+        arrived.actions,
+        [Action::Fetch(numbered(3)), Action::WakeAt(at(15_000))]
+    );
     assert_eq!(fetched.actions, [Action::Write(numbered(3))]);
     assert_eq!(
         written.actions,
@@ -200,7 +203,10 @@ fn read_over_the_end_stops_at_the_last_block() {
 
     let step = core.handle(at(0), read(1, 10 * BLOCK_SIZE, u64::MAX));
 
-    assert_eq!(step.actions, [Action::Fetch(numbered(10))]);
+    assert_eq!(
+        step.actions,
+        [Action::Fetch(numbered(10)), Action::WakeAt(at(15_000))]
+    );
 }
 
 #[test]

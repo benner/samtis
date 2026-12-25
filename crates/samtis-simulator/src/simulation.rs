@@ -46,6 +46,7 @@ enum Happening {
 #[derive(Clone, Copy, Eq, PartialEq)]
 enum Connection {
     Ready,
+    Silent,
     Lost,
     Connecting,
 }
@@ -154,6 +155,9 @@ impl World {
     }
 
     fn deliver(&mut self, block: Block) {
+        if self.servers[block.image.0].connection == Connection::Silent {
+            return;
+        }
         let length = self.images[block.image.0].length_of(block);
         let earliest = self.now + self.servers[block.image.0].delay;
         let delivered = self.line.transfer(earliest, length);
@@ -222,7 +226,14 @@ impl World {
         let input = match server.connection {
             Connection::Lost => return None,
             Connection::Connecting => Input::ConnectFailed(cut.image),
-            Connection::Ready => Input::LineLost(cut.image),
+            Connection::Ready if cut.is_silent => {
+                server.connection = Connection::Silent;
+                self.schedule.retain(|_, happening| {
+                    !matches!(happening, Happening::Input(Input::BlockFetched(block)) if block.image == cut.image)
+                });
+                return None;
+            }
+            Connection::Ready | Connection::Silent => Input::LineLost(cut.image),
         };
         let mut late_blocks = Vec::new();
         self.schedule.retain(|_, happening| match happening {
@@ -230,9 +241,9 @@ impl World {
                 late_blocks.push(*block);
                 false
             }
-            Happening::Input(Input::ConnectFailed(image) | Input::LineReady(image)) => {
-                *image != cut.image
-            }
+            Happening::Input(
+                Input::ConnectFailed(image) | Input::LineReady(image) | Input::LineLost(image),
+            ) => *image != cut.image,
             _ => true,
         });
         for block in late_blocks {
@@ -306,6 +317,7 @@ impl World {
                     at: self.now,
                     image: ImageId(position),
                     lasts: server.away_until - self.now,
+                    is_silent: false,
                 };
                 self.schedule_happening(cut.at, Happening::Cut(cut));
             }
@@ -314,7 +326,7 @@ impl World {
 
     fn follow(&mut self, step: Step) -> Result<(), Problem> {
         for action in step.actions {
-            self.telemetry.action(self.now, &action);
+            self.telemetry.action(self.now, &action)?;
             match action {
                 Action::Fetch(block) => {
                     self.checker.fetch_requested(block)?;
@@ -346,6 +358,10 @@ impl World {
                     self.schedule(written, Input::AddedToMap(image));
                 }
                 Action::Connect(image) => self.connect(image)?,
+                Action::Disconnect(image) => {
+                    let closed = self.now + self.random.microseconds(0..=LONGEST_LATENESS);
+                    self.schedule(closed, Input::LineLost(image));
+                }
                 Action::WakeAt(time) => self.schedule(time.max(self.now), Input::Woke),
                 Action::Fail(read) => self.checker.read_failed(self.now, read)?,
                 Action::Answer(read) => {
@@ -360,7 +376,7 @@ impl World {
             self.report.events.push(event);
         }
         self.checker.step_finished(self.now)?;
-        self.telemetry.step_finished(background_state)
+        self.telemetry.step_finished(self.now, background_state)
     }
 
     fn run(mut self, seed: u64, program: &mut dyn Program) -> Result<Report, Failure> {
@@ -393,7 +409,10 @@ impl World {
                     self.servers[change.image.0].delay = change.delay;
                 }
                 Some(Happening::Crash(crash)) => self.crash(crash, program)?,
-                None => return self.checker.finished(&self.map(), self.in_background),
+                None => {
+                    self.telemetry.run_finished()?;
+                    return self.checker.finished(&self.map(), self.in_background);
+                }
             }
         }
         Err(Problem::NeverEnds)

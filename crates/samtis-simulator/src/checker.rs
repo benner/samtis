@@ -19,6 +19,8 @@ pub enum Problem {
     FetchedWithoutReader(Block),
     FetchedWithoutLine(Block),
     UnexpectedConnect(ImageId),
+    DisconnectedTooEarly(ImageId),
+    SilentTooLong(ImageId),
     NeverConnected(ImageId),
     WrittenWithoutFetch(Block),
     BackgroundDuringRead(Block),
