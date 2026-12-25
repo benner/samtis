@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use samtis_core::{BLOCK_SIZE, ImageId, SAVE_INTERVAL};
+use samtis_core::{BACKGROUND_WINDOW, BLOCK_SIZE, ImageId, SAVE_INTERVAL};
 
 use crate::disk::Crash;
 use crate::random::Random;
@@ -19,7 +19,9 @@ pub struct PlannedRead {
 pub struct Conditions {
     pub image_sizes: Vec<u64>,
     pub delay: Duration,
+    pub longest_extra_delay: Duration,
     pub bytes_per_second: u64,
+    pub slower_line: Option<(Duration, u64)>,
     pub disk_bytes_per_second: u64,
     pub in_background: bool,
     pub reads: Vec<PlannedRead>,
@@ -27,14 +29,23 @@ pub struct Conditions {
 }
 
 impl Conditions {
+    pub(crate) fn fastest_measured_speed(&self) -> u64 {
+        let measured = BACKGROUND_WINDOW + self.longest_extra_delay;
+        self.bytes_per_second * measured.as_micros() as u64 / BACKGROUND_WINDOW.as_micros() as u64
+    }
+
     pub(crate) fn random(random: &mut Random) -> Self {
         let longest_delay = [600_000, 60_000][random.number(0..=4).min(1) as usize];
         let image_count = random.number(1..=3);
-        let image_sizes = (0..image_count).map(|_| random.number(1..=20 * BLOCK_SIZE));
+        let (largest_image, fastest_line) =
+            [(400, 30_000_000), (20, 10_000_000)][random.number(0..=14).min(1) as usize];
+        let image_sizes = (0..image_count).map(|_| random.number(1..=largest_image * BLOCK_SIZE));
         let mut conditions = Self {
             image_sizes: image_sizes.collect(),
             delay: random.microseconds(1_000..=longest_delay),
-            bytes_per_second: random.number(1_000_000..=10_000_000),
+            longest_extra_delay: random.microseconds(0..=100_000) * random.number(0..=1) as u32,
+            bytes_per_second: random.number(1_000_000..=fastest_line),
+            slower_line: None,
             disk_bytes_per_second: random.number(500_000..=100_000_000),
             in_background: random.number(0..=1) == 1,
             reads: Vec::new(),

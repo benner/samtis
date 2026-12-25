@@ -43,13 +43,18 @@ enum Happening {
 struct Pipe {
     delay: Duration,
     bytes_per_second: u64,
+    slower: Option<(Duration, u64)>,
     busy_until: Duration,
 }
 
 impl Pipe {
     fn transfer(&mut self, now: Duration, bytes: u64) -> Duration {
-        let duration = Duration::from_micros(bytes * 1_000_000 / self.bytes_per_second);
-        self.busy_until = self.busy_until.max(now + self.delay) + duration;
+        let start = self.busy_until.max(now + self.delay);
+        let bytes_per_second = match self.slower {
+            Some((since, bytes_per_second)) if start >= since => bytes_per_second,
+            _ => self.bytes_per_second,
+        };
+        self.busy_until = start + Duration::from_micros(bytes * 1_000_000 / bytes_per_second);
         self.busy_until
     }
 }
@@ -64,6 +69,7 @@ struct World {
     scheduled: u64,
     checker: Checker,
     telemetry: Telemetry,
+    longest_extra_delay: Duration,
     in_background: bool,
     report: Report,
 }
@@ -80,18 +86,21 @@ impl World {
             line: Pipe {
                 delay: conditions.delay,
                 bytes_per_second: conditions.bytes_per_second,
+                slower: conditions.slower_line,
                 busy_until: Duration::ZERO,
             },
             disk: Pipe {
                 delay: Duration::ZERO,
                 bytes_per_second: conditions.disk_bytes_per_second,
+                slower: None,
                 busy_until: Duration::ZERO,
             },
             random,
             schedule: BTreeMap::new(),
             scheduled: 0,
             checker: Checker::new(conditions),
-            telemetry: Telemetry::new(conditions.bytes_per_second),
+            telemetry: Telemetry::new(conditions.fastest_measured_speed()),
+            longest_extra_delay: conditions.longest_extra_delay,
             in_background: conditions.in_background,
             report: Report::default(),
         };
@@ -118,7 +127,9 @@ impl World {
     fn deliver(&mut self, block: Block) {
         let length = self.images[block.image.0].length_of(block);
         let delivered = self.line.transfer(self.now, length);
-        self.schedule(delivered, Input::BlockFetched(block));
+        let longest_extra_delay = self.longest_extra_delay.as_micros() as u64;
+        let extra_delay = self.random.microseconds(0..=longest_extra_delay);
+        self.schedule(delivered + extra_delay, Input::BlockFetched(block));
     }
 
     fn schedule(&mut self, at: Duration, input: Input) {

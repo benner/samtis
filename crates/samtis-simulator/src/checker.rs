@@ -77,8 +77,9 @@ pub(crate) struct Checker {
 
 impl Checker {
     pub(crate) fn new(conditions: &Conditions) -> Self {
-        let window = (BACKGROUND_WINDOW + conditions.delay).as_micros() as u64;
-        let window_bytes = conditions.bytes_per_second * window / 1_000_000;
+        let round_trip = conditions.delay + conditions.longest_extra_delay;
+        let window = (BACKGROUND_WINDOW + round_trip).as_micros() as u64;
+        let window_bytes = conditions.fastest_measured_speed() * window / 1_000_000;
         let all_blocks = conditions
             .image_sizes
             .iter()
