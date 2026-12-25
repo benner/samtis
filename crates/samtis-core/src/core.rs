@@ -6,12 +6,14 @@ use core::time::Duration;
 use crate::background::Background;
 use crate::image::Image;
 use crate::lost_line::LostLine;
+use crate::rejections::Verdict;
 use crate::silence::Silence;
 use crate::{Action, Block, EventKind, ImageId, Input, READ_TIME_LIMIT, ReadId, Step, Waited};
 
 #[derive(Debug, Eq, PartialEq)]
 enum Stage {
     WaitingForLine,
+    WaitingForRetry,
     Fetching,
     Writing,
 }
@@ -93,6 +95,7 @@ impl Core {
                 self.background.get_or_insert_default();
             }
             Input::BlockFetched(block) => self.block_fetched(now, block, &mut step),
+            Input::BlockRejected(block) => self.block_rejected(now, block, &mut step),
             Input::BlockWritten(block) => self.block_written(now, block, &mut step),
             Input::DataSynced(image) => self.images[image.0].saver.data_synced(now, &mut step),
             Input::AddedToMap(image) => self.images[image.0].saver.added_to_map(now, &mut step),
@@ -117,6 +120,7 @@ impl Core {
                 }
             }
         }
+        self.retry_due_blocks(now, &mut step);
         self.fetch_in_background(now, &mut step);
         step
     }
@@ -155,27 +159,32 @@ impl Core {
             if let Some(pending_block) = self.pending_blocks.get_mut(&block) {
                 pending_block.readers.push(read);
                 match pending_block.stage {
-                    Stage::WaitingForLine | Stage::Fetching => pending_read.not_fetched += 1,
+                    Stage::WaitingForLine | Stage::WaitingForRetry | Stage::Fetching => {
+                        pending_read.not_fetched += 1;
+                    }
                     Stage::Writing => pending_read.not_written += 1,
                 }
                 step.report(now, EventKind::FetchShared { block, read });
             } else {
-                let has_line = self.images[image.0].has_line();
+                let stage = if !self.images[image.0].has_line() {
+                    Stage::WaitingForLine
+                } else if self.images[image.0].rejections.is_paused(number) {
+                    Stage::WaitingForRetry
+                } else {
+                    Stage::Fetching
+                };
+                let is_fetching = stage == Stage::Fetching;
                 self.pending_blocks.insert(
                     block,
                     PendingBlock {
-                        stage: if has_line {
-                            Stage::Fetching
-                        } else {
-                            Stage::WaitingForLine
-                        },
+                        stage,
                         in_background: false,
                         requested: now,
                         readers: vec![read],
                     },
                 );
                 pending_read.not_fetched += 1;
-                if has_line {
+                if is_fetching {
                     step.actions.push(Action::Fetch(block));
                     step.report(now, EventKind::FetchRequested { block, read });
                     self.images[image.0].silence.blocks_requested(now, 1, step);
@@ -221,12 +230,11 @@ impl Core {
                 image: ImageId(position),
                 number,
             };
-            while let Some(piece) =
-                background.next_piece(now, &mut image.next_in_background, block_count, |number| {
-                    let block = numbered(number);
-                    !image.here.contains(block) && !self.pending_blocks.contains_key(&block)
-                })
-            {
+            let mut next = image.next_in_background;
+            while let Some(piece) = background.next_piece(now, &mut next, block_count, |number| {
+                let block = numbered(number);
+                image.is_open(block) && !self.pending_blocks.contains_key(&block)
+            }) {
                 let first = numbered(piece.start);
                 let count = piece.end - piece.start;
                 for block in piece.map(numbered) {
@@ -252,6 +260,7 @@ impl Core {
                     },
                 );
             }
+            image.next_in_background = next;
         }
     }
 
@@ -289,16 +298,16 @@ impl Core {
         state.silence = Silence::default();
         let (mut blocks, mut background_blocks) = (0, 0);
         self.pending_blocks.retain(|block, pending_block| {
-            if block.image != image || pending_block.stage != Stage::Fetching {
+            if block.image != image || pending_block.stage == Stage::Writing {
                 return true;
             }
-            blocks += 1;
+            blocks += u64::from(pending_block.stage == Stage::Fetching);
             background_blocks += u64::from(pending_block.in_background);
             pending_block.in_background = false;
             pending_block.stage = Stage::WaitingForLine;
             let is_wanted = !pending_block.readers.is_empty();
             if !is_wanted {
-                state.next_in_background = state.next_in_background.min(block.number);
+                state.return_to_background(block.number);
             }
             is_wanted
         });
@@ -321,7 +330,16 @@ impl Core {
             let is_late = self.read_time_limit.is_some_and(|limit| waited >= limit);
             read.not_fetched > 0 && (image.has_failed || !image.has_line() && is_late)
         };
-        let failed_reads: BTreeMap<_, _> = self.pending_reads.extract_if(.., is_hopeless).collect();
+        let failed_reads = self.pending_reads.extract_if(.., is_hopeless).collect();
+        self.fail_reads(now, failed_reads, step);
+    }
+
+    fn fail_reads(
+        &mut self,
+        now: Duration,
+        failed_reads: BTreeMap<ReadId, PendingRead>,
+        step: &mut Step,
+    ) {
         if failed_reads.is_empty() {
             return;
         }
@@ -329,11 +347,10 @@ impl Core {
             pending_block
                 .readers
                 .retain(|read| !failed_reads.contains_key(read));
-            let is_wanted =
-                pending_block.stage != Stage::WaitingForLine || !pending_block.readers.is_empty();
+            let is_requested = matches!(pending_block.stage, Stage::Fetching | Stage::Writing);
+            let is_wanted = is_requested || !pending_block.readers.is_empty();
             if !is_wanted {
-                let next = &mut self.images[block.image.0].next_in_background;
-                *next = (*next).min(block.number);
+                self.images[block.image.0].return_to_background(block.number);
             }
             is_wanted
         });
@@ -357,7 +374,7 @@ impl Core {
         let lost_line = state.lost_line.take().expect("the line was lost");
         state.trust = lost_line.restored(now, step);
         let is_busy_elsewhere = |(block, pending_block): (&Block, &PendingBlock)| {
-            block.image != image && pending_block.stage != Stage::WaitingForLine
+            block.image != image && matches!(pending_block.stage, Stage::Fetching | Stage::Writing)
         };
         if let Some(background) = &mut self.background
             && !self.pending_blocks.iter().any(is_busy_elsewhere)
@@ -406,9 +423,77 @@ impl Core {
         step.report(now, EventKind::BlockFetched(block));
         self.images[block.image.0].trust.block_arrived();
         self.images[block.image.0].silence.block_arrived(now);
+        self.images[block.image.0].rejections.forget(block.number);
         if let Some(background) = &mut self.background {
             background.measure(now, self.images[block.image.0].length_of(block), step);
             background.round_trip_finished(now, pending_block.requested, step);
+        }
+    }
+
+    fn block_rejected(&mut self, now: Duration, block: Block, step: &mut Step) {
+        let image = &mut self.images[block.image.0];
+        if !image.has_line() {
+            step.report(now, EventKind::LateBlockIgnored(block));
+            return;
+        }
+        let mut pending_block = self
+            .pending_blocks
+            .remove(&block)
+            .expect("a rejected block was requested");
+        assert_eq!(pending_block.stage, Stage::Fetching, "{block:?}");
+        if let Some(background) = &mut self.background
+            && pending_block.in_background
+        {
+            background.make_room(1);
+        }
+        image.silence.block_arrived(now);
+        let (attempt, verdict) = image.rejections.add(now, block.number);
+        step.report(now, EventKind::BlockRejected { block, attempt });
+        if let Verdict::RetryAt(retry_at) = verdict {
+            step.actions.push(Action::WakeAt(retry_at));
+        }
+        if let Verdict::GiveUp = verdict {
+            image.unreadable.insert(block);
+            step.report(now, EventKind::BlockUnreadable(block));
+            let needs_block =
+                |read: &ReadId, _: &mut PendingRead| pending_block.readers.contains(read);
+            let failed_reads = self.pending_reads.extract_if(.., needs_block).collect();
+            self.fail_reads(now, failed_reads, step);
+            return;
+        }
+        if pending_block.readers.is_empty() {
+            image.return_to_background(block.number);
+            return;
+        }
+        pending_block.in_background = false;
+        pending_block.stage = Stage::WaitingForRetry;
+        self.pending_blocks.insert(block, pending_block);
+        if let Verdict::RetryNow = verdict {
+            self.retry(now, block, step);
+        }
+    }
+
+    fn retry_due_blocks(&mut self, now: Duration, step: &mut Step) {
+        for position in 0..self.images.len() {
+            let image = ImageId(position);
+            for number in self.images[position].rejections.take_due(now) {
+                self.retry(now, Block { image, number }, step);
+            }
+        }
+    }
+
+    fn retry(&mut self, now: Duration, block: Block, step: &mut Step) {
+        let image = &mut self.images[block.image.0];
+        match self.pending_blocks.get_mut(&block) {
+            Some(pending_block) if pending_block.stage == Stage::WaitingForRetry => {
+                pending_block.stage = Stage::Fetching;
+                pending_block.requested = now;
+                let read = pending_block.readers[0];
+                step.actions.push(Action::Fetch(block));
+                step.report(now, EventKind::FetchRequested { block, read });
+                image.silence.blocks_requested(now, 1, step);
+            }
+            _ => image.return_to_background(block.number),
         }
     }
 

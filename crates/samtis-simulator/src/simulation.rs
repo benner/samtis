@@ -66,6 +66,13 @@ struct Pipe {
     busy_until: Duration,
 }
 
+fn answered_block(happening: &Happening) -> Option<Block> {
+    match happening {
+        Happening::Input(Input::BlockFetched(block) | Input::BlockRejected(block)) => Some(*block),
+        _ => None,
+    }
+}
+
 impl Pipe {
     fn transfer(&mut self, earliest: Duration, bytes: u64) -> Duration {
         let start = self.busy_until.max(earliest);
@@ -91,6 +98,7 @@ struct World {
     telemetry: Telemetry,
     longest_extra_delay: Duration,
     in_background: bool,
+    bad_answers: BTreeMap<Block, u32>,
     report: Report,
 }
 
@@ -128,6 +136,11 @@ impl World {
             telemetry: Telemetry::new(conditions.fastest_measured_speed()),
             longest_extra_delay: conditions.longest_extra_delay,
             in_background: conditions.in_background,
+            bad_answers: conditions
+                .bad_blocks
+                .iter()
+                .map(|bad| (bad.block, bad.bad_answers))
+                .collect(),
             report: Report::default(),
         };
         for (read, planned) in (0..).zip(&conditions.reads) {
@@ -168,7 +181,14 @@ impl World {
         let delivered = self.line.transfer(earliest, length);
         let longest_extra_delay = self.longest_extra_delay.as_micros() as u64;
         let extra_delay = self.random.microseconds(0..=longest_extra_delay);
-        self.schedule(delivered + extra_delay, Input::BlockFetched(block));
+        let answer = match self.bad_answers.get_mut(&block) {
+            Some(left) if *left > 0 => {
+                *left -= 1;
+                Input::BlockRejected(block)
+            }
+            _ => Input::BlockFetched(block),
+        };
+        self.schedule(delivered + extra_delay, answer);
     }
 
     fn schedule(&mut self, at: Duration, input: Input) {
@@ -202,6 +222,12 @@ impl World {
             Input::BlockFetched(block) => {
                 if self.servers[block.image.0].connection == Connection::Ready {
                     self.checker.block_fetched(self.now, block);
+                }
+            }
+            Input::BlockRejected(block) => {
+                if self.servers[block.image.0].connection == Connection::Ready {
+                    let attempt = self.checker.block_rejected(self.now, block)?;
+                    self.telemetry.block_rejected(block, attempt);
                 }
             }
             Input::BlockWritten(block) => {
@@ -238,7 +264,7 @@ impl World {
             Connection::Ready if cut.is_silent => {
                 server.connection = Connection::Silent;
                 self.schedule.retain(|_, happening| {
-                    !matches!(happening, Happening::Input(Input::BlockFetched(block)) if block.image == cut.image)
+                    answered_block(happening).is_none_or(|block| block.image != cut.image)
                 });
                 return None;
             }
@@ -249,21 +275,24 @@ impl World {
     }
 
     fn close_connection(&mut self, closed: ImageId) {
-        let mut late_blocks = Vec::new();
+        let is_late = |_: &(Duration, u64), happening: &mut Happening| {
+            answered_block(happening).is_some_and(|block| block.image == closed)
+        };
+        let late_answers: Vec<Happening> = self
+            .schedule
+            .extract_if(.., is_late)
+            .map(|(_, answer)| answer)
+            .collect();
         self.schedule.retain(|_, happening| match happening {
-            Happening::Input(Input::BlockFetched(block)) if block.image == closed => {
-                late_blocks.push(*block);
-                false
-            }
             Happening::Input(
                 Input::ConnectFailed(image) | Input::LineReady(image) | Input::LineLost(image),
             ) => *image != closed,
             _ => true,
         });
-        for block in late_blocks {
+        for answer in late_answers {
             if self.random.number(0..=3) == 0 {
                 let arrived = self.now + self.random.microseconds(0..=LONGEST_LATENESS);
-                self.schedule(arrived, Input::BlockFetched(block));
+                self.schedule_happening(arrived, answer);
             }
         }
     }
@@ -410,6 +439,7 @@ impl World {
     }
 
     fn give(&mut self, input: Input, program: &mut dyn Program) -> Result<(), Problem> {
+        self.checker.end_pauses(self.now);
         self.apply(input)?;
         self.follow(program.handle(self.now, input))
     }

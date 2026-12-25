@@ -36,6 +36,7 @@ fn conditions(cuts: &[(u64, u64)]) -> Conditions {
         crashes: Vec::new(),
         cuts: cuts.collect(),
         failures: Vec::new(),
+        bad_blocks: Vec::new(),
     }
 }
 

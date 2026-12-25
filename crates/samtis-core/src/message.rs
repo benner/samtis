@@ -23,6 +23,7 @@ pub enum Input {
     },
     StartBackground,
     BlockFetched(Block),
+    BlockRejected(Block),
     BlockWritten(Block),
     DataSynced(ImageId),
     AddedToMap(ImageId),
@@ -105,6 +106,11 @@ pub enum EventKind {
         pause: Duration,
     },
     LateBlockIgnored(Block),
+    BlockRejected {
+        block: Block,
+        attempt: u32,
+    },
+    BlockUnreadable(Block),
     LineRestored {
         image: ImageId,
         lost_for: Duration,

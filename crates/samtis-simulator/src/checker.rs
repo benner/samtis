@@ -3,8 +3,8 @@ use std::ops::Range;
 use std::time::Duration;
 
 use samtis_core::{
-    BACKGROUND_QUEUE_TIME, BLOCK_SIZE, Block, Event, EventKind, ImageId, READ_TIME_LIMIT, ReadId,
-    Waited,
+    BACKGROUND_QUEUE_TIME, BLOCK_ATTEMPTS, BLOCK_SIZE, Block, Event, EventKind, ImageId,
+    READ_TIME_LIMIT, RETRY_PAUSE, ReadId, Waited,
 };
 
 use crate::conditions::Conditions;
@@ -18,6 +18,8 @@ pub enum Problem {
     FetchedTwice(Block),
     FetchedWithoutReader(Block),
     FetchedWithoutLine(Block),
+    RetriedTooEarly(Block),
+    NotRetried(Block),
     UnexpectedConnect(ImageId),
     DisconnectedTooEarly(ImageId),
     SilentTooLong(ImageId),
@@ -55,6 +57,7 @@ struct Read {
     bytes: Range<u64>,
     arrived: Duration,
     last_progress: Duration,
+    given_up: Option<Duration>,
     failed: bool,
     answered: Option<Waited>,
     reported: bool,
@@ -87,6 +90,9 @@ pub(crate) struct Checker {
     requested: BTreeSet<Block>,
     reported_requests: BTreeSet<Block>,
     fetched: BTreeMap<Block, Duration>,
+    bad_answers: BTreeMap<Block, u32>,
+    paused_until: BTreeMap<Block, Duration>,
+    unreadable: BTreeSet<Block>,
     saved_at_start: BTreeSet<Block>,
     not_written: BTreeSet<Block>,
     written: BTreeSet<Block>,
@@ -125,14 +131,14 @@ impl Checker {
             bytes,
             arrived: now,
             last_progress: now,
+            given_up: None,
             failed: false,
             answered: None,
             reported: false,
         };
         let is_shared = |block: &Block| {
             let is_here = self.saved_at_start.contains(block) || self.written.contains(block);
-            let is_wanted = self.images[image.0].is_lost && self.is_wanted(*block);
-            !is_here && (self.requested.contains(block) || is_wanted)
+            !is_here && (self.requested.contains(block) || self.is_wanted(*block))
         };
         let shares = state.blocks().filter(is_shared);
         self.shares_expected = shares.map(|block| (block, read)).collect();
@@ -142,6 +148,9 @@ impl Checker {
     pub(crate) fn fetch_requested(&mut self, block: Block) -> Result<(), Problem> {
         if self.images[block.image.0].is_lost {
             return Err(Problem::FetchedWithoutLine(block));
+        }
+        if self.paused_until.contains_key(&block) {
+            return Err(Problem::RetriedTooEarly(block));
         }
         if !self.requested.insert(block) {
             return Err(Problem::FetchedTwice(block));
@@ -188,7 +197,10 @@ impl Checker {
                     image: ImageId(position),
                     number: progress.first_missing,
                 };
-                if !self.requested.contains(&block) {
+                let is_skipped = self.requested.contains(&block)
+                    || self.unreadable.contains(&block)
+                    || self.paused_until.contains_key(&block);
+                if !is_skipped {
                     return Some(block);
                 }
                 progress.first_missing += 1;
@@ -210,6 +222,9 @@ impl Checker {
     }
 
     fn fails_at(&self, read: &Read) -> Option<Duration> {
+        if read.answered.is_none() && read.given_up.is_some() {
+            return read.given_up;
+        }
         let progress = &self.images[read.image.0];
         if progress.has_failed && self.is_missing_blocks(read) {
             return Some(progress.lost_since.max(read.arrived));
@@ -269,7 +284,42 @@ impl Checker {
         self.images[image.0].is_lost = false;
     }
 
+    pub(crate) fn end_pauses(&mut self, now: Duration) {
+        let is_over = |_: &Block, until: &mut Duration| now >= *until;
+        for (block, _) in self.paused_until.extract_if(.., is_over) {
+            let first_missing = &mut self.images[block.image.0].first_missing;
+            *first_missing = block.number.min(*first_missing);
+        }
+    }
+
+    pub(crate) fn block_rejected(&mut self, now: Duration, block: Block) -> Result<u32, Problem> {
+        if !self.reported_requests.remove(&block) {
+            return Err(Problem::FetchNotReported(block));
+        }
+        self.requested.remove(&block);
+        self.background_not_written.remove(&block);
+        let first_missing = &mut self.images[block.image.0].first_missing;
+        *first_missing = block.number.min(*first_missing);
+        let bad_answers = self.bad_answers.entry(block).or_default();
+        *bad_answers += 1;
+        let attempt = *bad_answers;
+        if attempt == BLOCK_ATTEMPTS {
+            self.bad_answers.remove(&block);
+            self.unreadable.insert(block);
+            for read in self.reads.values_mut() {
+                if read.answered.is_none() && read.needs(block) {
+                    read.given_up = Some(now);
+                }
+            }
+        } else if attempt > 1 {
+            self.paused_until.insert(block, now + RETRY_PAUSE);
+        }
+        Ok(attempt)
+    }
+
     pub(crate) fn block_fetched(&mut self, now: Duration, block: Block) {
+        self.bad_answers.remove(&block);
+        self.unreadable.remove(&block);
         self.fetched.insert(block, now);
         for read in self.reads.values_mut() {
             if read.answered.is_none() && read.needs(block) {
@@ -364,6 +414,15 @@ impl Checker {
         if let Some((&id, _)) = self.reads.iter().find(|(_, read)| is_overdue(read)) {
             return Err(Problem::WaitedTooLong(id));
         }
+        let must_be_requested = |block: &&Block| {
+            !self.images[block.image.0].is_lost
+                && !self.requested.contains(block)
+                && !self.paused_until.contains_key(block)
+                && self.is_wanted(**block)
+        };
+        if let Some(block) = self.bad_answers.keys().find(must_be_requested) {
+            return Err(Problem::NotRetried(*block));
+        }
         match self.shares_expected.first() {
             Some(&(block, read)) => {
                 let missing = EventKind::FetchShared { block, read };
@@ -417,6 +476,9 @@ impl Checker {
         self.reads.retain(|_, read| read.answered.is_some());
         self.everything_is_reported()?;
         self.fetched.clear();
+        self.bad_answers.clear();
+        self.paused_until.clear();
+        self.unreadable.clear();
         self.saved_at_start.clone_from(map);
         self.not_written.clear();
         self.written.clear();
