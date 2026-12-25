@@ -87,6 +87,9 @@ impl Telemetry {
                 offset,
                 length,
             }),
+            Input::BlockFetched(block) if self.lost_lines.contains_key(&block.image) => {
+                Some(EventKind::LateBlockIgnored(block))
+            }
             Input::BlockFetched(block) => {
                 self.round_trip = now - self.requested.remove(&block).unwrap_or(now);
                 self.attempts_without_a_block.remove(&block.image);
@@ -213,6 +216,7 @@ impl Telemetry {
             | EventKind::BlockFetched(_)
             | EventKind::BlockWritten(_)
             | EventKind::LineLost { .. }
+            | EventKind::LateBlockIgnored(_)
             | EventKind::ConnectStarted { .. }
             | EventKind::ConnectFailed { .. }
             | EventKind::LineRestored { .. }

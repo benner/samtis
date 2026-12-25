@@ -12,6 +12,7 @@ use crate::random::Random;
 use crate::telemetry::Telemetry;
 
 const STEP_LIMIT: u64 = 10_000;
+const LONGEST_LATENESS: u64 = 500_000;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Failure {
@@ -192,7 +193,11 @@ impl World {
                 let bytes = offset.min(size)..offset.saturating_add(length).min(size);
                 self.checker.read_arrived(self.now, image, read, bytes);
             }
-            Input::BlockFetched(block) => self.checker.block_fetched(self.now, block),
+            Input::BlockFetched(block) => {
+                if self.servers[block.image.0].connection == Connection::Ready {
+                    self.checker.block_fetched(self.now, block);
+                }
+            }
             Input::BlockWritten(block) => {
                 let image = &mut self.images[block.image.0];
                 image.disk.finish_write(block, &image.original);
@@ -219,13 +224,23 @@ impl World {
         if server.connection == Connection::Lost {
             return None;
         }
+        let mut late_blocks = Vec::new();
         self.schedule.retain(|_, happening| match happening {
-            Happening::Input(Input::BlockFetched(block)) => block.image != cut.image,
+            Happening::Input(Input::BlockFetched(block)) if block.image == cut.image => {
+                late_blocks.push(*block);
+                false
+            }
             Happening::Input(Input::LineLost(image) | Input::LineReady(image)) => {
                 *image != cut.image
             }
             _ => true,
         });
+        for block in late_blocks {
+            if self.random.number(0..=3) == 0 {
+                let arrived = self.now + self.random.microseconds(0..=LONGEST_LATENESS);
+                self.schedule(arrived, Input::BlockFetched(block));
+            }
+        }
         Some(Input::LineLost(cut.image))
     }
 
