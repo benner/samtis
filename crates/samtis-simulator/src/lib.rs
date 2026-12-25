@@ -5,6 +5,7 @@ mod image;
 mod program;
 mod random;
 mod simulation;
+mod telemetry;
 
 pub use checker::Problem;
 pub use conditions::{Conditions, PlannedRead};

@@ -407,3 +407,178 @@ fn answer_reported_for_another_image_is_found() {
 
     assert!(matches!(problem, Problem::WrongImage(_)), "{problem:?}");
 }
+
+#[test]
+fn every_wrong_number_in_an_event_is_found() {
+    let microsecond = Duration::from_micros(1);
+    let damages: [fn(&mut EventKind, Duration); 14] = [
+        |kind, _| {
+            if let EventKind::ReadArrived { offset, .. } = kind {
+                *offset += 1
+            }
+        },
+        |kind, _| {
+            if let EventKind::FetchRequested { read, .. } = kind {
+                read.0 += 1_000
+            }
+        },
+        |kind, _| {
+            if let EventKind::FetchShared { read, .. } = kind {
+                read.0 += 1_000
+            }
+        },
+        |kind, _| {
+            if let EventKind::BackgroundRequested { count, .. } = kind {
+                *count += 1
+            }
+        },
+        |kind, _| {
+            if let EventKind::BackgroundRequested { in_flight, .. } = kind {
+                *in_flight += 1
+            }
+        },
+        |kind, more| {
+            if let EventKind::BackgroundReleased { held } = kind {
+                *held += more
+            }
+        },
+        |kind, more| {
+            if let EventKind::RoundTripMeasured { shortest } = kind {
+                *shortest += more
+            }
+        },
+        |kind, _| {
+            if let EventKind::SpeedMeasured { bytes_per_second } = kind {
+                *bytes_per_second *= 4
+            }
+        },
+        |kind, _| {
+            if let EventKind::BlockFetched(block) = kind {
+                block.number += 1
+            }
+        },
+        |kind, _| {
+            if let EventKind::BlockWritten(block) = kind {
+                block.image.0 += 1
+            }
+        },
+        |kind, _| {
+            if let EventKind::SaveStarted { image, .. } = kind {
+                image.0 += 1
+            }
+        },
+        |kind, _| {
+            if let EventKind::SaveFinished { blocks, .. } = kind {
+                *blocks += 1
+            }
+        },
+        |kind, more| {
+            if let EventKind::SaveFinished { sync, .. } = kind {
+                *sync += more
+            }
+        },
+        |kind, more| {
+            if let EventKind::SaveFinished { map, .. } = kind {
+                *map += more
+            }
+        },
+    ];
+
+    for (position, damage) in damages.into_iter().enumerate() {
+        let problem = problem_with(|_, step| {
+            for event in &mut step.events {
+                damage(&mut event.kind, microsecond);
+            }
+        });
+
+        assert!(
+            matches!(problem, Problem::WrongEvent(_)),
+            "{position} {problem:?}"
+        );
+    }
+}
+
+#[test]
+fn wrong_number_of_blocks_in_a_started_save_is_found() {
+    let problem = problem_with(|_, step| {
+        for event in &mut step.events {
+            if let EventKind::SaveStarted { blocks, .. } = &mut event.kind {
+                *blocks += 1;
+            }
+        }
+    });
+
+    assert!(matches!(problem, Problem::WrongSaveSize(_)), "{problem:?}");
+}
+
+#[test]
+fn event_with_a_wrong_time_is_found() {
+    let problem = problem_with(|_, step| {
+        for event in &mut step.events {
+            event.at += Duration::from_micros(1);
+        }
+    });
+
+    assert!(matches!(problem, Problem::WrongEvent(_)), "{problem:?}");
+}
+
+#[test]
+fn repeated_events_are_found() {
+    let wanted: [fn(&EventKind) -> bool; 9] = [
+        |kind| matches!(kind, EventKind::ReadArrived { .. }),
+        |kind| matches!(kind, EventKind::FetchRequested { .. }),
+        |kind| matches!(kind, EventKind::BackgroundRequested { .. }),
+        |kind| matches!(kind, EventKind::BackgroundHeld),
+        |kind| matches!(kind, EventKind::BackgroundReleased { .. }),
+        |kind| matches!(kind, EventKind::RoundTripMeasured { .. }),
+        |kind| matches!(kind, EventKind::BlockWritten(_)),
+        |kind| matches!(kind, EventKind::ReadAnswered { .. }),
+        |kind| matches!(kind, EventKind::SaveStarted { .. }),
+    ];
+
+    for is_wanted in wanted {
+        let problem = problem_with(|_, step| {
+            let repeated = step
+                .events
+                .iter()
+                .find(|event| is_wanted(&event.kind))
+                .copied();
+            step.events.extend(repeated);
+        });
+
+        assert!(
+            matches!(
+                problem,
+                Problem::WrongEvent(_) | Problem::UnexpectedAnswer(_)
+            ),
+            "{problem:?}"
+        );
+    }
+}
+
+#[test]
+fn missing_events_are_found() {
+    let dropped: [fn(&EventKind) -> bool; 5] = [
+        |kind| matches!(kind, EventKind::ReadArrived { .. }),
+        |kind| matches!(kind, EventKind::BlockFetched(_)),
+        |kind| matches!(kind, EventKind::BlockWritten(_)),
+        |kind| matches!(kind, EventKind::SaveFinished { .. }),
+        |kind| matches!(kind, EventKind::BackgroundHeld),
+    ];
+
+    for is_dropped in dropped {
+        let problem = problem_with(|_, step| step.events.retain(|event| !is_dropped(&event.kind)));
+
+        assert!(matches!(problem, Problem::EventMissing(_)), "{problem:?}");
+    }
+}
+
+#[test]
+fn missing_release_of_the_background_is_found() {
+    let problem = problem_with(|_, step| {
+        step.events
+            .retain(|event| !matches!(event.kind, EventKind::BackgroundReleased { .. }));
+    });
+
+    assert_eq!(problem, Problem::HeldTooLong);
+}

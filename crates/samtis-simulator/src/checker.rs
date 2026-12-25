@@ -8,6 +8,7 @@ use samtis_core::{
 
 use crate::conditions::Conditions;
 use crate::image::Image;
+use crate::telemetry::Line;
 
 const SMALLEST_BACKGROUND_LIMIT: u64 = 256 * 1024;
 
@@ -29,6 +30,10 @@ pub enum Problem {
     NeverFetched(Block),
     NeverSaved(Block),
     NeverEnds,
+    WrongEvent(EventKind),
+    EventMissing(EventKind),
+    WrongSaveSize(ImageId),
+    HeldTooLong,
     WrongWait {
         read: ReadId,
         reported: Waited,
@@ -127,9 +132,7 @@ impl Checker {
         if self.a_read_waits_for_the_line() {
             return Err(Problem::BackgroundDuringRead(block));
         }
-        let later_blocks = self.all_blocks[self.first_missing..].iter();
-        let already_requested = |block: &&Block| self.requested.contains(block);
-        self.first_missing += later_blocks.take_while(already_requested).count();
+        self.find_first_missing();
         if !self.requested.insert(block) {
             return Err(Problem::FetchedTwice(block));
         }
@@ -142,6 +145,20 @@ impl Checker {
             return Err(Problem::TooMuchInBackground(block));
         }
         Ok(())
+    }
+
+    pub(crate) fn line(&mut self) -> Line {
+        self.find_first_missing();
+        Line {
+            read_waits: self.a_read_waits_for_the_line(),
+            blocks_are_missing: self.first_missing < self.all_blocks.len(),
+        }
+    }
+
+    fn find_first_missing(&mut self) {
+        let later_blocks = self.all_blocks[self.first_missing..].iter();
+        let already_requested = |block: &&Block| self.requested.contains(block);
+        self.first_missing += later_blocks.take_while(already_requested).count();
     }
 
     fn a_read_waits_for_the_line(&self) -> bool {
@@ -197,16 +214,25 @@ impl Checker {
     }
 
     pub(crate) fn event(&mut self, event: Event) -> Result<(), Problem> {
+        let wrong = Problem::WrongEvent(event.kind);
         match event.kind {
-            EventKind::FetchRequested { block, .. } => {
-                self.reported_requests.insert(block);
-                Ok(())
+            EventKind::FetchRequested { block, read } => {
+                let is_true = self.read_needs(read, block)
+                    && self.requested.contains(&block)
+                    && self.reported_requests.insert(block);
+                is_true.then_some(()).ok_or(wrong)
+            }
+            EventKind::FetchShared { block, read } => {
+                let is_true = self.read_needs(read, block) && self.requested.contains(&block);
+                is_true.then_some(()).ok_or(wrong)
             }
             EventKind::BackgroundRequested { first, count, .. } => {
                 let blocks =
                     (first.number..first.number + count).map(|number| Block { number, ..first });
-                self.reported_requests.extend(blocks);
-                Ok(())
+                let is_true = blocks.into_iter().all(|block| {
+                    self.requested.contains(&block) && self.reported_requests.insert(block)
+                });
+                is_true.then_some(()).ok_or(wrong)
             }
             EventKind::ReadAnswered {
                 image,
@@ -217,6 +243,10 @@ impl Checker {
         }
     }
 
+    fn read_needs(&self, id: ReadId, block: Block) -> bool {
+        self.reads.get(&id).is_some_and(|read| read.needs(block))
+    }
+
     fn answer_reported(
         &mut self,
         image: ImageId,
@@ -225,7 +255,7 @@ impl Checker {
     ) -> Result<(), Problem> {
         let unexpected = Problem::UnexpectedAnswer(id);
         let read = self.reads.get_mut(&id).ok_or(unexpected)?;
-        let real = read.answered.ok_or(unexpected)?;
+        let real = read.answered.filter(|_| !read.reported).ok_or(unexpected)?;
         if read.image != image {
             return Err(Problem::WrongImage(id));
         }

@@ -232,15 +232,18 @@ fn too_much_on_the_way_is_found() {
 
 #[test]
 fn background_that_stops_early_is_found() {
-    let mut pieces = 0;
+    let mut has_started = false;
     let problem = problem_in(&conditions(Vec::new()), |step| {
-        step.actions.retain(|action| {
-            pieces += u64::from(matches!(action, Action::FetchInBackground { .. }));
-            pieces <= 1 || !matches!(action, Action::FetchInBackground { .. })
-        });
+        if has_started {
+            step.actions
+                .retain(|action| !matches!(action, Action::FetchInBackground { .. }));
+            step.events
+                .retain(|event| !matches!(event.kind, EventKind::BackgroundRequested { .. }));
+        }
+        has_started = true;
     });
 
-    assert_eq!(problem, Problem::NeverFetched(numbered(1)));
+    assert_eq!(problem, Problem::NeverFetched(numbered(4)));
 }
 
 #[test]
@@ -256,4 +259,19 @@ fn second_image_before_the_first_is_found() {
     });
 
     assert_eq!(problem, Problem::BackgroundOutOfOrder(second_image));
+}
+
+#[test]
+fn measured_speed_is_close_to_the_real_one() {
+    let report = run_in(&conditions(Vec::new()), 1, &mut Core::new(&[])).unwrap();
+
+    let last_speed = report
+        .events
+        .iter()
+        .rev()
+        .find_map(|event| match event.kind {
+            EventKind::SpeedMeasured { bytes_per_second } => Some(bytes_per_second),
+            _ => None,
+        });
+    assert!(last_speed.unwrap().abs_diff(BYTES_PER_SECOND) < BYTES_PER_SECOND / 20);
 }
