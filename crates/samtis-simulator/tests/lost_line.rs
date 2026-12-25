@@ -4,7 +4,9 @@ use std::time::Duration;
 use samtis_core::{
     Action, BLOCK_SIZE, Block, Core, Event, EventKind, ImageId, Input, ReadId, Step,
 };
-use samtis_simulator::{Conditions, Crash, Cut, PlannedRead, Problem, Program, Report, run_in};
+use samtis_simulator::{
+    Conditions, Crash, Cut, PlannedRead, Problem, Program, Report, run_in, run_with,
+};
 
 const DISK_C: ImageId = ImageId(0);
 const DISK_D: ImageId = ImageId(1);
@@ -200,6 +202,105 @@ fn late_block_that_is_written_is_found() {
         }
     });
     assert_eq!(problem, Problem::WrittenWithoutFetch(late.unwrap()));
+}
+
+fn long_cut() -> Conditions {
+    Conditions {
+        in_background: false,
+        reads: vec![read(1_000, DISK_C, 90)],
+        ..conditions(&[(500, 200_000)])
+    }
+}
+
+struct Patient(Core);
+
+impl Program for Patient {
+    fn start(&mut self, image_sizes: &[u64], saved: Vec<Block>) {
+        self.0 = Core::resume(image_sizes, saved).wait_for_lost_lines();
+    }
+
+    fn handle(&mut self, now: Duration, input: Input) -> Step {
+        self.0.handle(now, input)
+    }
+
+    fn waits_for_lost_lines(&self) -> bool {
+        true
+    }
+}
+
+#[test]
+fn read_fails_after_a_minute_or_waits_for_good() {
+    let answers = |program: &mut dyn Program| {
+        let report = run_in(&long_cut(), 1, program).unwrap();
+        let is_failed = |kind: &EventKind| matches!(kind, EventKind::ReadFailed { .. });
+        let is_answered = |kind: &EventKind| matches!(kind, EventKind::ReadAnswered { .. });
+        (
+            kinds(&report).filter(is_failed).count(),
+            kinds(&report).filter(is_answered).count(),
+        )
+    };
+
+    assert_eq!(answers(&mut Core::new(&[])), (1, 0));
+    assert_eq!(answers(&mut Patient(Core::new(&[]))), (0, 1));
+}
+
+#[test]
+fn seeds_pass_when_reads_wait_for_good() {
+    for seed in 0..200 {
+        run_with(seed, &mut Patient(Core::new(&[]))).unwrap();
+    }
+}
+
+#[test]
+fn read_that_fails_at_a_wrong_time_is_found() {
+    let core = Core::new(&[]);
+    let damage = |_, step: &mut Step| {
+        step.actions
+            .retain(|action| !matches!(action, Action::Fail(_)));
+        step.events
+            .retain(|event| !matches!(event.kind, EventKind::ReadFailed { .. }));
+    };
+    let never = run_in(&long_cut(), 1, &mut Damaged { core, damage }).unwrap_err();
+
+    let core = Core::new(&[]);
+    let early = |input, step: &mut Step| {
+        if matches!(input, Input::ReadArrived { .. }) {
+            step.actions.push(Action::Fail(ReadId(0)));
+        }
+    };
+    let mut program = Damaged {
+        core,
+        damage: early,
+    };
+    let early = run_in(&long_cut(), 1, &mut program).unwrap_err();
+
+    assert_eq!(never.at, milliseconds(61_000));
+    assert_eq!(never.problem, Problem::WaitedTooLong(ReadId(0)));
+    assert_eq!(early.problem, Problem::FailedTooEarly(ReadId(0)));
+}
+
+#[test]
+fn failed_read_that_is_reported_as_answered_is_found() {
+    let core = Core::new(&[]);
+    let damage = |_, step: &mut Step| {
+        for event in &mut step.events {
+            if let EventKind::ReadFailed {
+                image,
+                read,
+                waited,
+            } = event.kind
+            {
+                event.kind = EventKind::ReadAnswered {
+                    image,
+                    read,
+                    waited,
+                };
+            }
+        }
+    };
+    let failure = run_in(&long_cut(), 1, &mut Damaged { core, damage }).unwrap_err();
+
+    assert_eq!(failure.problem, Problem::UnexpectedAnswer(ReadId(0)));
 }
 
 #[test]

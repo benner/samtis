@@ -1,4 +1,4 @@
-use alloc::collections::BTreeMap;
+use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::vec;
 use alloc::vec::Vec;
 use core::time::Duration;
@@ -6,7 +6,7 @@ use core::time::Duration;
 use crate::background::Background;
 use crate::image::Image;
 use crate::lost_line::LostLine;
-use crate::{Action, Block, EventKind, ImageId, Input, ReadId, Step, Waited};
+use crate::{Action, Block, EventKind, ImageId, Input, READ_TIME_LIMIT, ReadId, Step, Waited};
 
 #[derive(Debug, Eq, PartialEq)]
 enum Stage {
@@ -26,6 +26,7 @@ struct PendingRead {
     image: ImageId,
     not_fetched: u64,
     not_written: u64,
+    last_progress: Duration,
     counted_until: Duration,
     waited: Waited,
 }
@@ -47,6 +48,7 @@ pub struct Core {
     pending_blocks: BTreeMap<Block, PendingBlock>,
     pending_reads: BTreeMap<ReadId, PendingRead>,
     background: Option<Background>,
+    read_time_limit: Option<Duration>,
 }
 
 impl Core {
@@ -68,7 +70,13 @@ impl Core {
             pending_blocks: BTreeMap::new(),
             pending_reads: BTreeMap::new(),
             background: None,
+            read_time_limit: Some(READ_TIME_LIMIT),
         }
+    }
+
+    pub fn wait_for_lost_lines(mut self) -> Self {
+        self.read_time_limit = None;
+        self
     }
 
     pub fn handle(&mut self, now: Duration, input: Input) -> Step {
@@ -95,6 +103,7 @@ impl Core {
             }
             Input::LineReady(image) => self.line_ready(now, image, &mut step),
             Input::Woke => {
+                self.fail_overdue_reads(now, &mut step);
                 for image in &mut self.images {
                     image.saver.start_if_due(now, &mut step);
                     if let Some(lost_line) = &mut image.lost_line {
@@ -129,6 +138,7 @@ impl Core {
             image,
             not_fetched: 0,
             not_written: 0,
+            last_progress: now,
             counted_until: now,
             waited: Waited::default(),
         };
@@ -165,6 +175,9 @@ impl Core {
                     step.report(now, EventKind::FetchRequested { block, read });
                 }
             }
+        }
+        if self.images[image.0].lost_line.is_some() && pending_read.not_fetched > 0 {
+            self.wake_at_time_limit(now, step);
         }
         let previous = self.pending_reads.insert(read, pending_read);
         assert!(previous.is_none(), "{read:?} is already waiting");
@@ -255,6 +268,62 @@ impl Core {
         }
         step.report(now, EventKind::LineLost { image, blocks });
         state.lost_line = Some(LostLine::new(now, image, &state.trust, step));
+        self.fail_overdue_reads(now, step);
+        let waiting_since: BTreeSet<Duration> = self
+            .pending_reads
+            .values()
+            .filter(|read| read.image == image && read.not_fetched > 0)
+            .map(|read| read.last_progress)
+            .collect();
+        for since in waiting_since {
+            self.wake_at_time_limit(since, step);
+        }
+    }
+
+    fn wake_at_time_limit(&self, since: Duration, step: &mut Step) {
+        if let Some(limit) = self.read_time_limit {
+            step.actions.push(Action::WakeAt(since + limit));
+        }
+    }
+
+    fn fail_overdue_reads(&mut self, now: Duration, step: &mut Step) {
+        let Some(limit) = self.read_time_limit else {
+            return;
+        };
+        let is_overdue = |_: &ReadId, read: &mut PendingRead| {
+            read.not_fetched > 0
+                && self.images[read.image.0].lost_line.is_some()
+                && now - read.last_progress >= limit
+        };
+        let overdue: BTreeMap<_, _> = self.pending_reads.extract_if(.., is_overdue).collect();
+        if overdue.is_empty() {
+            return;
+        }
+        self.pending_blocks.retain(|block, pending_block| {
+            pending_block
+                .readers
+                .retain(|read| !overdue.contains_key(read));
+            let is_wanted =
+                pending_block.stage != Stage::WaitingForLine || !pending_block.readers.is_empty();
+            if !is_wanted {
+                let next = &mut self.images[block.image.0].next_in_background;
+                *next = (*next).min(block.number);
+            }
+            is_wanted
+        });
+        for (read, mut pending_read) in overdue {
+            pending_read.count_time(now);
+            let (image, waited) = (pending_read.image, pending_read.waited);
+            step.actions.push(Action::Fail(read));
+            step.report(
+                now,
+                EventKind::ReadFailed {
+                    image,
+                    read,
+                    waited,
+                },
+            );
+        }
     }
 
     fn line_ready(&mut self, now: Duration, image: ImageId, step: &mut Step) {
@@ -302,6 +371,7 @@ impl Core {
         for read in &pending_block.readers {
             let pending_read = waiting(&mut self.pending_reads, *read);
             pending_read.count_time(now);
+            pending_read.last_progress = now;
             pending_read.not_fetched -= 1;
             pending_read.not_written += 1;
         }
