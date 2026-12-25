@@ -262,14 +262,22 @@ impl Core {
         {
             background.forget_measurements(now);
         }
-        for (&block, pending_block) in &mut self.pending_blocks {
-            if block.image == image && pending_block.stage == Stage::WaitingForLine {
-                pending_block.stage = Stage::Fetching;
-                pending_block.requested = now;
-                let read = pending_block.readers[0];
-                step.actions.push(Action::Fetch(block));
-                step.report(now, EventKind::FetchRequested { block, read });
-            }
+        let mut waiting_blocks: Vec<_> = self
+            .pending_blocks
+            .iter_mut()
+            .filter(|(block, pending_block)| {
+                block.image == image && pending_block.stage == Stage::WaitingForLine
+            })
+            .collect();
+        waiting_blocks.sort_by_key(|(block, pending_block)| {
+            (pending_block.requested, pending_block.readers[0], **block)
+        });
+        for (&block, pending_block) in waiting_blocks {
+            pending_block.stage = Stage::Fetching;
+            pending_block.requested = now;
+            let read = pending_block.readers[0];
+            step.actions.push(Action::Fetch(block));
+            step.report(now, EventKind::FetchRequested { block, read });
         }
     }
 

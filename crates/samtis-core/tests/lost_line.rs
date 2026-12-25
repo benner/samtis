@@ -199,3 +199,18 @@ fn line_is_not_lost_twice() {
     core.handle(at(0), Input::LineLost(DISK_C));
     core.handle(at(0), Input::LineLost(DISK_C));
 }
+
+#[test]
+fn read_that_waited_longest_goes_first_after_a_reconnect() {
+    let mut core = Core::new(&[IMAGE_SIZE]);
+    core.handle(at(0), read(1, DISK_C, 90));
+    core.handle(at(0), read(2, DISK_C, 50));
+    core.handle(at(1), read(3, DISK_C, 40));
+    core.handle(at(2), Input::LineLost(DISK_C));
+    core.handle(at(2), read(4, DISK_C, 10));
+
+    let ready = reconnect(&mut core, at(3));
+
+    let expected = [90, 50, 40, 10].map(|number| Action::Fetch(in_c(number)));
+    assert_eq!(ready.actions, expected);
+}
