@@ -149,6 +149,7 @@ impl World {
             Input::BlockWritten(block) => {
                 let image = &mut self.images[block.image.0];
                 image.disk.finish_write(block, &image.original);
+                self.checker.block_written(block);
             }
             Input::DataSynced(image) => self.images[image.0].disk.finish_sync(),
             Input::AddedToMap(image) => self.images[image.0].disk.finish_adding_to_map(),

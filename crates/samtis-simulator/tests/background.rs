@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use samtis_core::{Action, BLOCK_SIZE, Block, Core, EventKind, ImageId, Input, Step};
+use samtis_core::{Action, BLOCK_SIZE, Block, Core, Event, EventKind, ImageId, Input, Step};
 use samtis_simulator::{Conditions, PlannedRead, Problem, Program, Report, run_in};
 
 const IMAGE: ImageId = ImageId(0);
@@ -12,6 +12,8 @@ fn numbered(number: u64) -> Block {
 
 const DELAY: Duration = Duration::from_millis(40);
 const BYTES_PER_SECOND: u64 = 3_000_000;
+const FAST_DISK: u64 = 100_000_000;
+const SLOW_DISK: u64 = 2_000_000;
 const BLOCK_COUNT: u64 = 1_024;
 
 fn conditions(reads: Vec<PlannedRead>) -> Conditions {
@@ -23,7 +25,7 @@ fn conditions_with(image_count: u64, reads: Vec<PlannedRead>) -> Conditions {
         image_sizes: vec![BLOCK_COUNT / image_count * BLOCK_SIZE; image_count as usize],
         delay: DELAY,
         bytes_per_second: BYTES_PER_SECOND,
-        disk_bytes_per_second: 100_000_000,
+        disk_bytes_per_second: FAST_DISK,
         in_background: true,
         reads,
         crashes: Vec::new(),
@@ -57,10 +59,14 @@ fn waits_for_the_line(report: &Report) -> Vec<Duration> {
         .collect()
 }
 
-fn assert_waits_are_short(image_count: u64) {
+fn assert_waits_are_short(image_count: u64, disk_bytes_per_second: u64) {
     let mut waits: Vec<Duration> = (0..10)
         .flat_map(|run| {
-            let conditions = conditions_with(image_count, scattered_reads_of(image_count, run));
+            let reads = scattered_reads_of(image_count, run);
+            let conditions = Conditions {
+                disk_bytes_per_second,
+                ..conditions_with(image_count, reads)
+            };
             waits_for_the_line(&run_in(&conditions, run, &mut Core::new(&[])).unwrap())
         })
         .collect();
@@ -76,12 +82,32 @@ fn assert_waits_are_short(image_count: u64) {
 
 #[test]
 fn urgent_read_waits_at_most_one_round_trip_and_a_second() {
-    assert_waits_are_short(1);
+    assert_waits_are_short(1, FAST_DISK);
 }
 
 #[test]
 fn urgent_read_waits_no_longer_with_two_images() {
-    assert_waits_are_short(2);
+    assert_waits_are_short(2, FAST_DISK);
+}
+
+#[test]
+fn urgent_read_waits_no_longer_with_a_disk_slower_than_the_line() {
+    assert_waits_are_short(1, SLOW_DISK);
+}
+
+#[test]
+fn background_uses_nearly_the_whole_speed_of_a_slow_disk() {
+    let conditions = Conditions {
+        disk_bytes_per_second: SLOW_DISK,
+        ..conditions(Vec::new())
+    };
+
+    let report = run_in(&conditions, 1, &mut Core::new(&[])).unwrap();
+
+    let is_written = |event: &&Event| matches!(event.kind, EventKind::BlockWritten(_));
+    let last_block = report.events.iter().rfind(is_written).unwrap();
+    let full_speed = Duration::from_micros(BLOCK_COUNT * BLOCK_SIZE * 1_000_000 / SLOW_DISK);
+    assert!(last_block.at < full_speed.mul_f64(1.05), "{last_block:?}");
 }
 
 #[test]

@@ -216,9 +216,6 @@ impl Core {
         step.report(now, EventKind::BlockFetched(block));
         if let Some(background) = &mut self.background {
             background.measure(now, self.images[block.image.0].length_of(block), step);
-            if pending_block.in_background {
-                background.block_arrived();
-            }
         }
     }
 
@@ -228,6 +225,11 @@ impl Core {
             .remove(&block)
             .expect("a written block was fetched");
         assert_eq!(pending_block.stage, Stage::Writing, "{block:?}");
+        if let Some(background) = &mut self.background
+            && pending_block.in_background
+        {
+            background.block_written();
+        }
         self.images[block.image.0].here.insert(block);
         step.report(now, EventKind::BlockWritten(block));
         for read in pending_block.readers {
