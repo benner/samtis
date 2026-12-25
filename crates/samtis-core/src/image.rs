@@ -1,7 +1,7 @@
 use core::ops::Range;
 
 use crate::block_set::BlockSet;
-use crate::lost_line::LostLine;
+use crate::lost_line::{LostLine, Trust};
 use crate::saver::Saver;
 use crate::{BLOCK_SIZE, Block, ImageId};
 
@@ -12,6 +12,7 @@ pub(crate) struct Image {
     pub(crate) saver: Saver,
     pub(crate) next_in_background: u64,
     pub(crate) lost_line: Option<LostLine>,
+    pub(crate) trust: Trust,
 }
 
 impl Image {
@@ -23,6 +24,7 @@ impl Image {
             saver: Saver::new(id),
             next_in_background: 0,
             lost_line: None,
+            trust: Trust::default(),
         }
     }
 

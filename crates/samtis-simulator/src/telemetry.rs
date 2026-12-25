@@ -18,12 +18,13 @@ struct Save {
 struct LostLine {
     since: Duration,
     attempts: u32,
+    attempts_before: u32,
     connect_at: Duration,
 }
 
 impl LostLine {
     fn pause(&self) -> Duration {
-        let seconds = 2_u64.saturating_pow(self.attempts);
+        let seconds = 2_u64.saturating_pow(self.attempts_before + self.attempts);
         Duration::from_secs(seconds).min(LONGEST_CONNECT_PAUSE)
     }
 }
@@ -34,12 +35,20 @@ pub(crate) struct Line {
     pub(crate) blocks_are_missing: bool,
 }
 
+impl Line {
+    fn must_wait(self) -> bool {
+        self.read_waits && self.blocks_are_missing
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct Telemetry {
     fastest: u64,
     expected: Vec<EventKind>,
     lost_lines: BTreeMap<ImageId, LostLine>,
+    attempts_without_a_block: BTreeMap<ImageId, (Duration, u32)>,
     requested: BTreeMap<Block, Duration>,
+    not_written: BTreeSet<Block>,
     in_background: BTreeSet<Block>,
     blocks_in_flight: u64,
     round_trip: Duration,
@@ -80,9 +89,11 @@ impl Telemetry {
             }),
             Input::BlockFetched(block) => {
                 self.round_trip = now - self.requested.remove(&block).unwrap_or(now);
+                self.attempts_without_a_block.remove(&block.image);
                 Some(EventKind::BlockFetched(block))
             }
             Input::BlockWritten(block) => {
+                self.not_written.remove(&block);
                 self.blocks_in_flight -= u64::from(self.in_background.remove(&block));
                 Some(EventKind::BlockWritten(block))
             }
@@ -102,14 +113,18 @@ impl Telemetry {
             }
             Input::LineLost(image) => Some(self.line_lost(now, image)),
             Input::LineReady(image) => {
-                if self.requested.is_empty() {
+                if self.not_written.iter().all(|block| block.image == image) {
                     self.shortest_round_trip = None;
                 }
                 let restored = self.lost_lines.remove(&image);
-                restored.map(|lost_line| EventKind::LineRestored {
-                    image,
-                    lost_for: now - lost_line.since,
-                    attempts: lost_line.attempts,
+                restored.map(|lost_line| {
+                    let attempts = lost_line.attempts_before + lost_line.attempts;
+                    self.attempts_without_a_block.insert(image, (now, attempts));
+                    EventKind::LineRestored {
+                        image,
+                        lost_for: now - lost_line.since,
+                        attempts: lost_line.attempts,
+                    }
                 })
             }
             Input::StartBackground => {
@@ -127,16 +142,23 @@ impl Telemetry {
             lost_line.connect_at = now + pause;
             return EventKind::ConnectFailed { image, pause };
         }
-        let lost_line = LostLine {
+        let attempts_before = match self.attempts_without_a_block.remove(&image) {
+            Some((ready, attempts)) if now - ready < LONGEST_CONNECT_PAUSE => attempts,
+            _ => 0,
+        };
+        let mut lost_line = LostLine {
             since: now,
             attempts: 0,
-            connect_at: now + Duration::from_secs(1),
+            attempts_before,
+            connect_at: now,
         };
+        lost_line.connect_at += lost_line.pause();
         self.lost_lines.insert(image, lost_line);
         let is_lost = |block: &Block, _: &mut Duration| block.image == image;
         let mut blocks = 0;
         for (block, _) in self.requested.extract_if(.., is_lost) {
             blocks += 1;
+            self.not_written.remove(&block);
             self.blocks_in_flight -= u64::from(self.in_background.remove(&block));
         }
         EventKind::LineLost { image, blocks }
@@ -145,12 +167,14 @@ impl Telemetry {
     pub(crate) fn action(&mut self, now: Duration, action: &Action) {
         match action {
             Action::Fetch(block) => {
+                self.not_written.insert(*block);
                 self.requested.insert(*block, now);
             }
             Action::FetchInBackground { first, count } => {
                 for number in first.number..first.number + count {
                     let block = Block { number, ..*first };
                     self.requested.insert(block, now);
+                    self.not_written.insert(block);
                     self.in_background.insert(block);
                 }
             }
@@ -208,11 +232,11 @@ impl Telemetry {
             }
             EventKind::BackgroundHeld => {
                 let is_new = self.held_since.replace(now).is_none();
-                is_new && line.read_waits && line.blocks_are_missing
+                is_new && line.must_wait()
             }
             EventKind::BackgroundReleased { held } => {
                 let real = self.held_since.take().map(|since| now - since);
-                real == Some(held) && !line.read_waits
+                real == Some(held) && !line.must_wait()
             }
             EventKind::RoundTripMeasured { shortest } => {
                 let previous = self.shortest_round_trip.replace(shortest);
@@ -246,7 +270,7 @@ impl Telemetry {
         if let Some(expected) = self.expected.first() {
             return Err(Problem::EventMissing(*expected));
         }
-        let must_be_held = self.background_started && line.read_waits && line.blocks_are_missing;
+        let must_be_held = self.background_started && line.must_wait();
         if must_be_held && self.held_since.is_none() {
             return Err(Problem::EventMissing(EventKind::BackgroundHeld));
         }
@@ -256,7 +280,7 @@ impl Telemetry {
                 return Err(Problem::WrongSaveSize(*image));
             }
         }
-        if self.held_since.is_some() && !line.read_waits {
+        if self.held_since.is_some() && !line.must_wait() {
             return Err(Problem::HeldTooLong);
         }
         Ok(())

@@ -179,6 +179,8 @@ impl Core {
             };
             if self.images.iter_mut().any(has_work) {
                 background.hold(now, step);
+            } else {
+                background.release(now, step);
             }
             return;
         }
@@ -250,26 +252,37 @@ impl Core {
             background.make_room(background_blocks);
         }
         step.report(now, EventKind::LineLost { image, blocks });
-        state.lost_line = Some(LostLine::new(now, image, step));
+        state.lost_line = Some(LostLine::new(now, image, &state.trust, step));
     }
 
     fn line_ready(&mut self, now: Duration, image: ImageId, step: &mut Step) {
-        let lost_line = self.images[image.0].lost_line.take();
-        lost_line.expect("the line was lost").restored(now, step);
-        let is_fetching = |block: &PendingBlock| block.stage == Stage::Fetching;
+        let state = &mut self.images[image.0];
+        let lost_line = state.lost_line.take().expect("the line was lost");
+        state.trust = lost_line.restored(now, step);
+        let is_busy_elsewhere = |(block, pending_block): (&Block, &PendingBlock)| {
+            block.image != image && pending_block.stage != Stage::WaitingForLine
+        };
         if let Some(background) = &mut self.background
-            && !self.pending_blocks.values().any(is_fetching)
+            && !self.pending_blocks.iter().any(is_busy_elsewhere)
         {
             background.forget_measurements(now);
         }
-        for (&block, pending_block) in &mut self.pending_blocks {
-            if block.image == image && pending_block.stage == Stage::WaitingForLine {
-                pending_block.stage = Stage::Fetching;
-                pending_block.requested = now;
-                let read = pending_block.readers[0];
-                step.actions.push(Action::Fetch(block));
-                step.report(now, EventKind::FetchRequested { block, read });
-            }
+        let mut waiting_blocks: Vec<_> = self
+            .pending_blocks
+            .iter_mut()
+            .filter(|(block, pending_block)| {
+                block.image == image && pending_block.stage == Stage::WaitingForLine
+            })
+            .collect();
+        waiting_blocks.sort_by_key(|(block, pending_block)| {
+            (pending_block.requested, pending_block.readers[0], **block)
+        });
+        for (&block, pending_block) in waiting_blocks {
+            pending_block.stage = Stage::Fetching;
+            pending_block.requested = now;
+            let read = pending_block.readers[0];
+            step.actions.push(Action::Fetch(block));
+            step.report(now, EventKind::FetchRequested { block, read });
         }
     }
 
@@ -288,6 +301,7 @@ impl Core {
         }
         step.actions.push(Action::Write(block));
         step.report(now, EventKind::BlockFetched(block));
+        self.images[block.image.0].trust.block_arrived();
         if let Some(background) = &mut self.background {
             background.measure(now, self.images[block.image.0].length_of(block), step);
             background.round_trip_finished(now, pending_block.requested, step);
