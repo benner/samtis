@@ -138,7 +138,22 @@ impl World {
         Ok(())
     }
 
-    fn play(&mut self, mut handle: impl FnMut(Duration, Input) -> Step) -> Result<(), Problem> {
+    fn run(
+        mut self,
+        seed: u64,
+        handle: &mut dyn FnMut(Duration, Input) -> Step,
+    ) -> Result<Vec<Event>, Failure> {
+        match self.play(handle) {
+            Ok(()) => Ok(self.events),
+            Err(problem) => Err(Failure {
+                seed,
+                at: self.now,
+                problem,
+            }),
+        }
+    }
+
+    fn play(&mut self, handle: &mut dyn FnMut(Duration, Input) -> Step) -> Result<(), Problem> {
         while let Some(input) = self.next_input() {
             self.follow(handle(self.now, input))?;
         }
@@ -157,13 +172,7 @@ pub fn run_with<Handle>(seed: u64, start: impl FnOnce(u64) -> Handle) -> Result<
 where
     Handle: FnMut(Duration, Input) -> Step,
 {
-    let mut world = World::new(seed);
-    match world.play(start(world.image_size())) {
-        Ok(()) => Ok(world.events),
-        Err(problem) => Err(Failure {
-            seed,
-            at: world.now,
-            problem,
-        }),
-    }
+    let world = World::new(seed);
+    let mut handle = start(world.image_size());
+    world.run(seed, &mut handle)
 }
