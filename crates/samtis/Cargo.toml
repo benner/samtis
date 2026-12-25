@@ -1,0 +1,6 @@
+[package]
+name = "samtis"
+description = "Use a remote disk image before it is downloaded"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
