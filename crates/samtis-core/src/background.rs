@@ -84,7 +84,7 @@ impl Background {
         step.report(now, EventKind::SpeedMeasured { bytes_per_second });
     }
 
-    pub(crate) fn block_arrived(&mut self) {
+    pub(crate) fn block_written(&mut self) {
         self.in_flight -= 1;
     }
 

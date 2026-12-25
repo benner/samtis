@@ -63,6 +63,7 @@ pub(crate) struct Checker {
     fetched: BTreeMap<Block, Duration>,
     urgent_on_the_way: BTreeSet<Block>,
     background_on_the_way: BTreeSet<Block>,
+    background_not_written: BTreeSet<Block>,
     background_limit: u64,
     first_missing: usize,
 }
@@ -130,7 +131,8 @@ impl Checker {
             return Err(Problem::BackgroundOutOfOrder(block));
         }
         self.background_on_the_way.insert(block);
-        if self.background_on_the_way.len() as u64 * BLOCK_SIZE > self.background_limit {
+        self.background_not_written.insert(block);
+        if self.background_not_written.len() as u64 * BLOCK_SIZE > self.background_limit {
             return Err(Problem::TooMuchInBackground(block));
         }
         Ok(())
@@ -150,6 +152,10 @@ impl Checker {
         self.fetched.insert(block, now);
         self.urgent_on_the_way.remove(&block);
         self.background_on_the_way.remove(&block);
+    }
+
+    pub(crate) fn block_written(&mut self, block: Block) {
+        self.background_not_written.remove(&block);
     }
 
     pub(crate) fn read_answered(
@@ -239,6 +245,7 @@ impl Checker {
         self.fetched.clear();
         self.urgent_on_the_way.clear();
         self.background_on_the_way.clear();
+        self.background_not_written.clear();
         self.first_missing = 0;
         self.requested.clone_from(map);
         self.reported_requests.clone_from(map);

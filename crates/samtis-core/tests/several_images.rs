@@ -33,10 +33,10 @@ fn kinds(step: &Step) -> Vec<EventKind> {
     step.events.iter().map(|event| event.kind).collect()
 }
 
-fn write(core: &mut Core, now: Duration, image: ImageId, number: u64) {
+fn write(core: &mut Core, now: Duration, image: ImageId, number: u64) -> Step {
     let block = Block { image, number };
     core.handle(now, Input::BlockFetched(block));
-    core.handle(now, Input::BlockWritten(block));
+    core.handle(now, Input::BlockWritten(block))
 }
 
 #[test]
@@ -65,11 +65,7 @@ fn background_takes_the_images_in_the_given_order() {
     let mut core = Core::new(&[3 * BLOCK_SIZE, 0, IMAGE_SIZE]);
 
     let started = core.handle(at(0), Input::BackgroundStarted);
-    let arrived = Block {
-        image: DISK_C,
-        number: 0,
-    };
-    let next = core.handle(at(10), Input::BlockFetched(arrived));
+    let next = write(&mut core, at(10), DISK_C, 0);
 
     assert_eq!(pieces(&started), [(DISK_C, 0, 2), (DISK_C, 2, 1)]);
     assert_eq!(pieces(&next), [(ImageId(2), 0, 2)]);
@@ -95,8 +91,7 @@ fn read_of_one_image_holds_the_background_of_another() {
 
     let arrived = core.handle(at(10), read(1, DISK_D, 50));
     let held = (0..4).flat_map(|number| {
-        let image = DISK_C;
-        let step = core.handle(at(20), Input::BlockFetched(Block { image, number }));
+        let step = write(&mut core, at(20), DISK_C, number);
         pieces(&step)
     });
     assert_eq!(held.count(), 0);

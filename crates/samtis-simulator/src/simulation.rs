@@ -39,16 +39,16 @@ enum Happening {
     Crash(Crash),
 }
 
-struct Line {
+struct Pipe {
     delay: Duration,
     bytes_per_second: u64,
     busy_until: Duration,
 }
 
-impl Line {
-    fn deliver(&mut self, now: Duration, bytes: u64) -> Duration {
-        let transfer = Duration::from_micros(bytes * 1_000_000 / self.bytes_per_second);
-        self.busy_until = self.busy_until.max(now + self.delay) + transfer;
+impl Pipe {
+    fn transfer(&mut self, now: Duration, bytes: u64) -> Duration {
+        let duration = Duration::from_micros(bytes * 1_000_000 / self.bytes_per_second);
+        self.busy_until = self.busy_until.max(now + self.delay) + duration;
         self.busy_until
     }
 }
@@ -57,7 +57,8 @@ struct World {
     now: Duration,
     random: Random,
     images: Vec<Image>,
-    line: Line,
+    line: Pipe,
+    disk: Pipe,
     schedule: BTreeMap<(Duration, u64), Happening>,
     scheduled: u64,
     checker: Checker,
@@ -74,9 +75,14 @@ impl World {
                 .iter()
                 .map(|&size| Image::new(size, &mut random))
                 .collect(),
-            line: Line {
+            line: Pipe {
                 delay: conditions.delay,
                 bytes_per_second: conditions.bytes_per_second,
+                busy_until: Duration::ZERO,
+            },
+            disk: Pipe {
+                delay: Duration::ZERO,
+                bytes_per_second: conditions.disk_bytes_per_second,
                 busy_until: Duration::ZERO,
             },
             random,
@@ -108,7 +114,7 @@ impl World {
 
     fn deliver(&mut self, block: Block) {
         let length = self.images[block.image.0].length_of(block);
-        let delivered = self.line.deliver(self.now, length);
+        let delivered = self.line.transfer(self.now, length);
         self.schedule(delivered, Input::BlockFetched(block));
     }
 
@@ -143,6 +149,7 @@ impl World {
             Input::BlockWritten(block) => {
                 let image = &mut self.images[block.image.0];
                 image.disk.finish_write(block, &image.original);
+                self.checker.block_written(block);
             }
             Input::DataSynced(image) => self.images[image.0].disk.finish_sync(),
             Input::AddedToMap(image) => self.images[image.0].disk.finish_adding_to_map(),
@@ -168,6 +175,7 @@ impl World {
             )
         });
         self.line.busy_until = self.now;
+        self.disk.busy_until = self.now;
         self.report.restarts.push(Restart {
             at: self.now,
             crash,
@@ -202,8 +210,10 @@ impl World {
                     }
                 }
                 Action::Write(block) => {
-                    self.images[block.image.0].disk.start_write(block);
-                    let written = self.now + self.random.microseconds(0..=200_000);
+                    let image = &mut self.images[block.image.0];
+                    image.disk.start_write(block);
+                    let transferred = self.disk.transfer(self.now, image.length_of(block));
+                    let written = transferred + self.random.microseconds(0..=200_000);
                     self.schedule(written, Input::BlockWritten(block));
                 }
                 Action::SyncData(image) => {

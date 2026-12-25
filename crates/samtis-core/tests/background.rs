@@ -38,6 +38,14 @@ fn kinds(step: Step) -> Vec<EventKind> {
     step.events.into_iter().map(|event| event.kind).collect()
 }
 
+fn arrive(core: &mut Core, now: Duration, number: u64) -> Step {
+    let mut step = core.handle(now, Input::BlockFetched(numbered(number)));
+    let written = core.handle(now, Input::BlockWritten(numbered(number)));
+    step.actions.extend(written.actions);
+    step.events.extend(written.events);
+    step
+}
+
 struct SteadyLine {
     core: Core,
     waiting: Vec<u64>,
@@ -68,7 +76,11 @@ impl SteadyLine {
             .map(|_| {
                 self.now += at(milliseconds_per_block);
                 let block = self.waiting.remove(0);
-                self.give(Input::BlockFetched(numbered(block)))
+                let mut step = self.give(Input::BlockFetched(numbered(block)));
+                let written = self.give(Input::BlockWritten(numbered(block)));
+                step.actions.extend(written.actions);
+                step.events.extend(written.events);
+                step
             })
             .collect()
     }
@@ -112,8 +124,8 @@ fn next_piece_is_requested_when_there_is_room_for_it() {
     let mut core = Core::new(&[IMAGE_SIZE]);
     core.handle(at(0), Input::BackgroundStarted);
 
-    let first = core.handle(at(10), Input::BlockFetched(numbered(0)));
-    let second = core.handle(at(20), Input::BlockFetched(numbered(1)));
+    let first = arrive(&mut core, at(10), 0);
+    let second = arrive(&mut core, at(20), 1);
 
     assert_eq!(pieces(&first), []);
     assert_eq!(pieces(&second), [(4, 2)]);
@@ -123,11 +135,11 @@ fn next_piece_is_requested_when_there_is_room_for_it() {
 fn blocks_that_are_here_or_on_the_way_are_skipped() {
     let mut core = Core::resume(&[IMAGE_SIZE], [0, 1, 3, 6].map(numbered));
     core.handle(at(0), read(4));
-    core.handle(at(5), Input::BlockFetched(numbered(4)));
+    arrive(&mut core, at(5), 4);
 
     let started = core.handle(at(6), Input::BackgroundStarted);
-    core.handle(at(7), Input::BlockFetched(numbered(2)));
-    let later = core.handle(at(8), Input::BlockFetched(numbered(5)));
+    arrive(&mut core, at(7), 2);
+    let later = arrive(&mut core, at(8), 5);
 
     assert_eq!(pieces(&started), [(2, 1), (5, 1), (7, 2)]);
     assert_eq!(pieces(&later), [(9, 2)]);
@@ -184,9 +196,9 @@ fn background_waits_while_a_read_waits_for_the_line() {
     core.handle(at(0), Input::BackgroundStarted);
 
     let arrived = core.handle(at(10), read(900));
-    let held = (0..4).map(|block| core.handle(at(20), Input::BlockFetched(numbered(block))));
+    let held = (0..4).map(|block| arrive(&mut core, at(20), block));
     let held: Vec<_> = held.flat_map(|step| pieces(&step)).collect();
-    let fetched = core.handle(at(110), Input::BlockFetched(numbered(900)));
+    let fetched = arrive(&mut core, at(110), 900);
 
     assert_eq!(arrived.actions, [Action::Fetch(numbered(900))]);
     assert_eq!(kinds(arrived).last(), Some(&EventKind::BackgroundHeld));
@@ -238,8 +250,8 @@ fn urgent_blocks_do_not_make_room_for_the_background() {
     core.handle(at(1), read(900));
     core.handle(at(1), read(901));
 
-    core.handle(at(50), Input::BlockFetched(numbered(900)));
-    let released = core.handle(at(51), Input::BlockFetched(numbered(901)));
+    arrive(&mut core, at(50), 900);
+    let released = arrive(&mut core, at(51), 901);
 
     assert_eq!(pieces(&released), []);
 }
@@ -250,11 +262,11 @@ fn time_without_background_requests_does_not_count_for_the_speed() {
     core.handle(at(0), Input::BackgroundStarted);
     core.handle(at(10), read(900));
     for block in 0..4 {
-        core.handle(at(100), Input::BlockFetched(numbered(block)));
+        arrive(&mut core, at(100), block);
     }
 
-    let after_pause = core.handle(at(10_100), Input::BlockFetched(numbered(900)));
-    let next = core.handle(at(10_200), Input::BlockFetched(numbered(4)));
+    let after_pause = arrive(&mut core, at(10_100), 900);
+    let next = arrive(&mut core, at(10_200), 4);
 
     let measured = [after_pause, next]
         .into_iter()
@@ -268,11 +280,30 @@ fn short_last_block_counts_with_its_real_size() {
     let mut core = Core::new(&[3 * BLOCK_SIZE + 1]);
     core.handle(at(0), Input::BackgroundStarted);
     for block in 0..3 {
-        core.handle(at(100), Input::BlockFetched(numbered(block)));
+        arrive(&mut core, at(100), block);
     }
 
-    let last = core.handle(at(1_000), Input::BlockFetched(numbered(3)));
+    let last = arrive(&mut core, at(1_000), 3);
 
     let bytes_per_second = 3 * BLOCK_SIZE + 1;
     assert!(kinds(last).contains(&EventKind::SpeedMeasured { bytes_per_second }));
+}
+
+#[test]
+fn blocks_that_wait_for_the_disk_leave_no_room_for_new_ones() {
+    let mut core = Core::new(&[IMAGE_SIZE]);
+    core.handle(at(0), Input::BackgroundStarted);
+
+    let fetched: Vec<_> = (0..4)
+        .flat_map(|block| {
+            let step = core.handle(at(10), Input::BlockFetched(numbered(block)));
+            pieces(&step)
+        })
+        .collect();
+    let first_written = core.handle(at(900), Input::BlockWritten(numbered(0)));
+    let second_written = core.handle(at(901), Input::BlockWritten(numbered(1)));
+
+    assert_eq!(fetched, []);
+    assert_eq!(pieces(&first_written), []);
+    assert_eq!(pieces(&second_written), [(4, 2)]);
 }
