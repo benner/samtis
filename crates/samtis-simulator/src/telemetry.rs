@@ -216,7 +216,7 @@ impl Telemetry {
                     });
                 }
             }
-            Action::Write(_) | Action::Answer(_) | Action::WakeAt(_) => {}
+            Action::Write(_) | Action::Answer(_) | Action::Fail(_) | Action::WakeAt(_) => {}
         }
     }
 
@@ -276,6 +276,7 @@ impl Telemetry {
             }
             EventKind::FetchRequested { .. }
             | EventKind::FetchShared { .. }
+            | EventKind::ReadFailed { .. }
             | EventKind::ReadAnswered { .. } => true,
         };
         if is_true && event.at == now {

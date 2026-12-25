@@ -57,7 +57,10 @@ fn only_blocks_that_were_on_the_way_are_requested_again() {
     let ready = reconnect(&mut core, at(11));
 
     let (image, blocks) = (DISK_C, 1);
-    assert_eq!(lost.actions, [Action::WakeAt(at(11))]);
+    assert_eq!(
+        lost.actions,
+        [Action::WakeAt(at(11)), Action::WakeAt(at(60))]
+    );
     assert_eq!(kinds(&lost), [EventKind::LineLost { image, blocks }]);
     assert_eq!(ready.actions, [Action::Fetch(in_c(8))]);
     assert_eq!(
@@ -118,8 +121,8 @@ fn data_that_is_here_can_be_read_while_the_line_is_lost() {
     let ready = reconnect(&mut core, at(2));
 
     assert_eq!(here.actions, [Action::Answer(ReadId(1))]);
-    assert_eq!(missing.actions, []);
-    assert_eq!(shared.actions, []);
+    assert_eq!(missing.actions, [Action::WakeAt(at(61))]);
+    assert_eq!(shared.actions, [Action::WakeAt(at(61))]);
     assert_eq!(ready.actions, [Action::Fetch(in_c(4))]);
 }
 
@@ -217,7 +220,7 @@ fn read_that_waited_longest_goes_first_after_a_reconnect() {
 }
 
 fn pause_after(lost: &Step, now: Duration) -> u64 {
-    let [Action::WakeAt(connect_at)] = lost.actions[..] else {
+    let [Action::WakeAt(connect_at), ..] = lost.actions[..] else {
         panic!("{lost:?}");
     };
     (connect_at - now).as_secs()
@@ -226,7 +229,7 @@ fn pause_after(lost: &Step, now: Duration) -> u64 {
 #[test]
 fn pauses_grow_when_the_line_drops_right_after_every_connect() {
     let mut core = Core::new(&[IMAGE_SIZE]);
-    core.handle(at(0), read(1, DISK_C, 7));
+    core.handle(at(0), Input::StartBackground);
     let mut now = at(0);
 
     let mut pauses: Vec<u64> = (0..8)
@@ -238,7 +241,7 @@ fn pauses_grow_when_the_line_drops_right_after_every_connect() {
             pause
         })
         .collect();
-    core.handle(now, Input::BlockFetched(in_c(7)));
+    core.handle(now, Input::BlockFetched(in_c(0)));
     pauses.push(pause_after(&core.handle(now, Input::LineLost(DISK_C)), now));
 
     assert_eq!(pauses, [1, 2, 4, 8, 16, 32, 60, 60, 1]);

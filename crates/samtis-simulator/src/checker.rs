@@ -3,7 +3,8 @@ use std::ops::Range;
 use std::time::Duration;
 
 use samtis_core::{
-    BACKGROUND_QUEUE_TIME, BLOCK_SIZE, Block, Event, EventKind, ImageId, ReadId, Waited,
+    BACKGROUND_QUEUE_TIME, BLOCK_SIZE, Block, Event, EventKind, ImageId, READ_TIME_LIMIT, ReadId,
+    Waited,
 };
 
 use crate::conditions::Conditions;
@@ -28,6 +29,8 @@ pub enum Problem {
     UnexpectedAnswer(ReadId),
     WrongImage(ReadId),
     NeverAnswered(ReadId),
+    FailedTooEarly(ReadId),
+    WaitedTooLong(ReadId),
     AnswerNotReported(ReadId),
     AddedToMapBeforeSync(Block),
     TwoSyncsAtOnce,
@@ -49,6 +52,8 @@ struct Read {
     image: ImageId,
     bytes: Range<u64>,
     arrived: Duration,
+    last_progress: Duration,
+    failed: bool,
     answered: Option<Waited>,
     reported: bool,
 }
@@ -68,10 +73,12 @@ struct Progress {
     block_count: u64,
     first_missing: u64,
     is_lost: bool,
+    lost_since: Duration,
 }
 
 #[derive(Default)]
 pub(crate) struct Checker {
+    pub(crate) reads_may_fail: bool,
     images: Vec<Progress>,
     reads: BTreeMap<ReadId, Read>,
     requested: BTreeSet<Block>,
@@ -93,6 +100,7 @@ impl Checker {
             block_count: size.div_ceil(BLOCK_SIZE),
             first_missing: 0,
             is_lost: false,
+            lost_since: Duration::ZERO,
         });
         Self {
             images: images.collect(),
@@ -112,6 +120,8 @@ impl Checker {
             image,
             bytes,
             arrived: now,
+            last_progress: now,
+            failed: false,
             answered: None,
             reported: false,
         };
@@ -184,15 +194,45 @@ impl Checker {
     }
 
     fn a_read_waits_for_the_line(&self) -> bool {
-        let is_missing =
-            |block| !self.saved_at_start.contains(&block) && !self.fetched.contains_key(&block);
         self.reads
             .values()
-            .filter(|read| read.answered.is_none() && !self.images[read.image.0].is_lost)
-            .any(|read| read.blocks().any(is_missing))
+            .any(|read| !self.images[read.image.0].is_lost && self.is_missing_blocks(read))
     }
 
-    pub(crate) fn line_lost(&mut self, image: ImageId) -> Result<(), Problem> {
+    fn is_missing_blocks(&self, read: &Read) -> bool {
+        let is_missing =
+            |block| !self.saved_at_start.contains(&block) && !self.fetched.contains_key(&block);
+        read.answered.is_none() && read.blocks().any(is_missing)
+    }
+
+    fn fails_at(&self, read: &Read) -> Option<Duration> {
+        let progress = &self.images[read.image.0];
+        let may_fail = self.reads_may_fail && progress.is_lost && self.is_missing_blocks(read);
+        may_fail.then(|| {
+            progress
+                .lost_since
+                .max(read.last_progress + READ_TIME_LIMIT)
+        })
+    }
+
+    pub(crate) fn read_failed(&mut self, now: Duration, id: ReadId) -> Result<(), Problem> {
+        let read = self.reads.get(&id).ok_or(Problem::UnexpectedAnswer(id))?;
+        match self.fails_at(read) {
+            Some(fails_at) if now > fails_at => return Err(Problem::WaitedTooLong(id)),
+            Some(fails_at) if now == fails_at => {}
+            _ => return Err(Problem::FailedTooEarly(id)),
+        }
+        self.reads.entry(id).and_modify(|read| {
+            read.failed = true;
+            read.answered = Some(Waited {
+                line: now - read.arrived,
+                disk: Duration::ZERO,
+            });
+        });
+        Ok(())
+    }
+
+    pub(crate) fn line_lost(&mut self, now: Duration, image: ImageId) -> Result<(), Problem> {
         let on_the_way = |block: &&Block| {
             block.image == image
                 && !self.fetched.contains_key(block)
@@ -209,6 +249,7 @@ impl Checker {
         let progress = &mut self.images[image.0];
         progress.first_missing = 0;
         progress.is_lost = true;
+        progress.lost_since = now;
         Ok(())
     }
 
@@ -218,6 +259,11 @@ impl Checker {
 
     pub(crate) fn block_fetched(&mut self, now: Duration, block: Block) {
         self.fetched.insert(block, now);
+        for read in self.reads.values_mut() {
+            if read.answered.is_none() && read.needs(block) {
+                read.last_progress = now;
+            }
+        }
         self.not_written.insert(block);
     }
 
@@ -291,12 +337,21 @@ impl Checker {
                 image,
                 read,
                 waited,
-            } => self.answer_reported(image, read, waited),
+            } => self.answer_reported(image, read, waited, false),
+            EventKind::ReadFailed {
+                image,
+                read,
+                waited,
+            } => self.answer_reported(image, read, waited, true),
             _ => Ok(()),
         }
     }
 
-    pub(crate) fn step_finished(&self) -> Result<(), Problem> {
+    pub(crate) fn step_finished(&self, now: Duration) -> Result<(), Problem> {
+        let is_overdue = |read: &Read| self.fails_at(read).is_some_and(|fails_at| now >= fails_at);
+        if let Some((&id, _)) = self.reads.iter().find(|(_, read)| is_overdue(read)) {
+            return Err(Problem::WaitedTooLong(id));
+        }
         match self.shares_expected.first() {
             Some(&(block, read)) => {
                 let missing = EventKind::FetchShared { block, read };
@@ -321,10 +376,12 @@ impl Checker {
         image: ImageId,
         id: ReadId,
         reported: Waited,
+        failed: bool,
     ) -> Result<(), Problem> {
         let unexpected = Problem::UnexpectedAnswer(id);
         let read = self.reads.get_mut(&id).ok_or(unexpected)?;
-        let real = read.answered.filter(|_| !read.reported).ok_or(unexpected)?;
+        let is_true = !read.reported && read.failed == failed;
+        let real = read.answered.filter(|_| is_true).ok_or(unexpected)?;
         if read.image != image {
             return Err(Problem::WrongImage(id));
         }

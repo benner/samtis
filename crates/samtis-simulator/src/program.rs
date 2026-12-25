@@ -5,6 +5,10 @@ use samtis_core::{Block, Core, Input, Step};
 pub trait Program {
     fn start(&mut self, image_sizes: &[u64], saved: Vec<Block>);
     fn handle(&mut self, now: Duration, input: Input) -> Step;
+
+    fn waits_for_lost_lines(&self) -> bool {
+        false
+    }
 }
 
 impl Program for Core {

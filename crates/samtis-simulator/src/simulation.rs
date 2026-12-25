@@ -204,7 +204,7 @@ impl World {
             Input::AddedToMap(image) => self.images[image.0].disk.finish_adding_to_map(),
             Input::LineLost(image) => {
                 self.servers[image.0].connection = Connection::Lost;
-                self.checker.line_lost(image)?;
+                self.checker.line_lost(self.now, image)?;
             }
             Input::ConnectFailed(image) => self.servers[image.0].connection = Connection::Lost,
             Input::LineReady(image) => {
@@ -294,6 +294,7 @@ impl World {
     fn start(&mut self, program: &mut dyn Program) {
         let sizes: Vec<u64> = self.images.iter().map(Image::size).collect();
         program.start(&sizes, self.map().into_iter().collect());
+        self.checker.reads_may_fail = !program.waits_for_lost_lines();
         if self.in_background {
             self.schedule(self.now, Input::StartBackground);
         }
@@ -346,6 +347,7 @@ impl World {
                 }
                 Action::Connect(image) => self.connect(image)?,
                 Action::WakeAt(time) => self.schedule(time.max(self.now), Input::Woke),
+                Action::Fail(read) => self.checker.read_failed(self.now, read)?,
                 Action::Answer(read) => {
                     self.checker.read_answered(self.now, read, &self.images)?;
                 }
@@ -357,7 +359,7 @@ impl World {
             self.telemetry.event(self.now, event, background_state)?;
             self.report.events.push(event);
         }
-        self.checker.step_finished()?;
+        self.checker.step_finished(self.now)?;
         self.telemetry.step_finished(background_state)
     }
 

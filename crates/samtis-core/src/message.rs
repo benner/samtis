@@ -38,6 +38,7 @@ pub enum Action {
     FetchInBackground { first: Block, count: u64 },
     Write(Block),
     Answer(ReadId),
+    Fail(ReadId),
     SyncData(ImageId),
     AddToMap { image: ImageId, blocks: Vec<Block> },
     WakeAt(Duration),
@@ -107,6 +108,11 @@ pub enum EventKind {
     },
     BlockFetched(Block),
     BlockWritten(Block),
+    ReadFailed {
+        image: ImageId,
+        read: ReadId,
+        waited: Waited,
+    },
     ReadAnswered {
         image: ImageId,
         read: ReadId,
