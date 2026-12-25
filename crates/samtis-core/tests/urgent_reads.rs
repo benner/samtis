@@ -1,0 +1,223 @@
+use std::time::Duration;
+
+use samtis_core::{Action, BLOCK_SIZE, Block, Core, EventKind, Input, ReadId, Waited};
+
+const IMAGE_SIZE: u64 = 10 * BLOCK_SIZE + 5;
+
+fn at(milliseconds: u64) -> Duration {
+    Duration::from_millis(milliseconds)
+}
+
+fn read(read: u64, offset: u64, length: u64) -> Input {
+    Input::ReadArrived {
+        read: ReadId(read),
+        offset,
+        length,
+    }
+}
+
+fn waited(core: &mut Core, milliseconds: u64, input: Input) -> Vec<(ReadId, Waited)> {
+    core.handle(at(milliseconds), input)
+        .events
+        .into_iter()
+        .filter_map(|event| match event.kind {
+            EventKind::ReadAnswered { read, waited } => Some((read, waited)),
+            _ => None,
+        })
+        .collect()
+}
+
+fn core_with_block(block: u64) -> Core {
+    let mut core = Core::new(IMAGE_SIZE);
+    core.handle(at(0), read(0, block * BLOCK_SIZE, 1));
+    core.handle(at(0), Input::BlockFetched(Block(block)));
+    core.handle(at(0), Input::BlockSaved(Block(block)));
+    core
+}
+
+#[test]
+fn missing_block_is_fetched_saved_and_then_answered() {
+    let mut core = Core::new(IMAGE_SIZE);
+
+    let arrived = core.handle(at(0), read(7, 3 * BLOCK_SIZE, BLOCK_SIZE));
+    let fetched = core.handle(at(250), Input::BlockFetched(Block(3)));
+    let saved = core.handle(at(251), Input::BlockSaved(Block(3)));
+
+    assert_eq!(arrived.actions, [Action::Fetch(Block(3))]);
+    assert_eq!(fetched.actions, [Action::Save(Block(3))]);
+    assert_eq!(saved.actions, [Action::Answer(ReadId(7))]);
+}
+
+#[test]
+fn events_tell_what_happened_to_a_read() {
+    let mut core = Core::new(IMAGE_SIZE);
+    let inputs = [
+        (0, read(7, 0, 1)),
+        (250, Input::BlockFetched(Block(0))),
+        (251, Input::BlockSaved(Block(0))),
+    ];
+
+    let events: Vec<_> = inputs
+        .into_iter()
+        .flat_map(|(milliseconds, input)| core.handle(at(milliseconds), input).events)
+        .map(|event| (event.at, event.kind))
+        .collect();
+
+    let (read, block) = (ReadId(7), Block(0));
+    let waited = Waited {
+        line: at(250),
+        disk: at(1),
+    };
+    assert_eq!(
+        events,
+        [
+            (
+                at(0),
+                EventKind::ReadArrived {
+                    read,
+                    offset: 0,
+                    length: 1
+                }
+            ),
+            (at(0), EventKind::FetchRequested { block, read }),
+            (at(250), EventKind::BlockFetched(block)),
+            (at(251), EventKind::BlockSaved(block)),
+            (at(251), EventKind::ReadAnswered { read, waited }),
+        ]
+    );
+    assert_eq!(waited.total(), at(251));
+}
+
+#[test]
+fn block_that_is_here_is_answered_at_once() {
+    let mut core = core_with_block(3);
+
+    let step = core.handle(at(9), read(1, 3 * BLOCK_SIZE, BLOCK_SIZE));
+
+    assert_eq!(step.actions, [Action::Answer(ReadId(1))]);
+}
+
+#[test]
+fn only_missing_blocks_are_fetched() {
+    let mut core = core_with_block(3);
+
+    let step = core.handle(at(9), read(1, 2 * BLOCK_SIZE + 1, 2 * BLOCK_SIZE));
+
+    assert_eq!(
+        step.actions,
+        [Action::Fetch(Block(2)), Action::Fetch(Block(4))]
+    );
+}
+
+#[test]
+fn two_readers_of_one_block_share_the_fetch() {
+    let mut core = Core::new(IMAGE_SIZE);
+    core.handle(at(0), read(1, 0, 10));
+
+    let while_fetching = core.handle(at(100), read(2, 20, 10));
+    core.handle(at(250), Input::BlockFetched(Block(0)));
+    let while_saving = core.handle(at(251), read(3, 40, 10));
+
+    assert_eq!(while_fetching.actions, []);
+    assert_eq!(while_saving.actions, []);
+    assert_eq!(
+        waited(&mut core, 253, Input::BlockSaved(Block(0))),
+        [
+            (
+                ReadId(1),
+                Waited {
+                    line: at(250),
+                    disk: at(3)
+                }
+            ),
+            (
+                ReadId(2),
+                Waited {
+                    line: at(150),
+                    disk: at(3)
+                }
+            ),
+            (
+                ReadId(3),
+                Waited {
+                    line: at(0),
+                    disk: at(2)
+                }
+            ),
+        ]
+    );
+}
+
+#[test]
+fn waiting_counts_as_line_while_any_block_is_on_the_way() {
+    let mut core = Core::new(IMAGE_SIZE);
+    core.handle(at(0), read(1, 0, 2 * BLOCK_SIZE));
+    core.handle(at(100), Input::BlockFetched(Block(0)));
+
+    let after_first_save = waited(&mut core, 110, Input::BlockSaved(Block(0)));
+    core.handle(at(300), Input::BlockFetched(Block(1)));
+    let after_last_save = waited(&mut core, 305, Input::BlockSaved(Block(1)));
+
+    assert_eq!(after_first_save, []);
+    assert_eq!(
+        after_last_save,
+        [(
+            ReadId(1),
+            Waited {
+                line: at(300),
+                disk: at(5)
+            }
+        )]
+    );
+}
+
+#[test]
+fn read_over_the_end_stops_at_the_last_block() {
+    let mut core = Core::new(IMAGE_SIZE);
+
+    let step = core.handle(at(0), read(1, 10 * BLOCK_SIZE, u64::MAX));
+
+    assert_eq!(step.actions, [Action::Fetch(Block(10))]);
+}
+
+#[test]
+fn read_without_bytes_is_answered_at_once() {
+    for (offset, length) in [(0, 0), (IMAGE_SIZE, 1), (u64::MAX, u64::MAX)] {
+        let mut core = Core::new(IMAGE_SIZE);
+
+        let step = core.handle(at(0), read(1, offset, length));
+
+        assert_eq!(step.actions, [Action::Answer(ReadId(1))]);
+    }
+}
+
+#[test]
+#[should_panic(expected = "ReadId(1) is already waiting")]
+fn read_id_is_not_reused_while_it_waits() {
+    let mut core = Core::new(IMAGE_SIZE);
+    core.handle(at(0), read(1, 0, 1));
+    core.handle(at(0), read(1, 0, 1));
+}
+
+#[test]
+#[should_panic(expected = "a fetched block was requested")]
+fn block_nobody_asked_for_is_refused() {
+    Core::new(IMAGE_SIZE).handle(at(0), Input::BlockFetched(Block(0)));
+}
+
+#[test]
+#[should_panic(expected = "Block(0)")]
+fn block_is_not_fetched_twice() {
+    let mut core = Core::new(IMAGE_SIZE);
+    core.handle(at(0), read(1, 0, 1));
+    core.handle(at(1), Input::BlockFetched(Block(0)));
+    core.handle(at(2), Input::BlockFetched(Block(0)));
+}
+
+#[test]
+#[should_panic(expected = "Block(0)")]
+fn block_is_not_saved_before_it_is_fetched() {
+    let mut core = Core::new(IMAGE_SIZE);
+    core.handle(at(0), read(1, 0, 1));
+    core.handle(at(1), Input::BlockSaved(Block(0)));
+}
