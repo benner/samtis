@@ -157,7 +157,9 @@ impl Core {
             return;
         };
         if self.pending_reads.values().any(|read| read.fetching > 0) {
-            if self.images.iter().any(Image::has_background_work) {
+            let is_pending = |block: &Block| self.pending_blocks.contains_key(block);
+            let has_work = |image: &mut Image| image.has_background_work(is_pending);
+            if self.images.iter_mut().any(has_work) {
                 background.hold(now, step);
             }
             return;

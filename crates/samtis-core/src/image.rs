@@ -5,6 +5,7 @@ use crate::saver::Saver;
 use crate::{BLOCK_SIZE, Block, ImageId};
 
 pub(crate) struct Image {
+    id: ImageId,
     size: u64,
     pub(crate) here: BlockSet,
     pub(crate) saver: Saver,
@@ -14,6 +15,7 @@ pub(crate) struct Image {
 impl Image {
     pub(crate) fn new(id: ImageId, size: u64) -> Self {
         Self {
+            id,
             size,
             here: BlockSet::new(size.div_ceil(BLOCK_SIZE)),
             saver: Saver::new(id),
@@ -25,8 +27,18 @@ impl Image {
         self.size.div_ceil(BLOCK_SIZE)
     }
 
-    pub(crate) fn has_background_work(&self) -> bool {
-        self.next_in_background < self.block_count()
+    pub(crate) fn has_background_work(&mut self, is_pending: impl Fn(&Block) -> bool) -> bool {
+        while self.next_in_background < self.block_count() {
+            let block = Block {
+                image: self.id,
+                number: self.next_in_background,
+            };
+            if !self.here.contains(block) && !is_pending(&block) {
+                return true;
+            }
+            self.next_in_background += 1;
+        }
+        false
     }
 
     pub(crate) fn length_of(&self, block: Block) -> u64 {
