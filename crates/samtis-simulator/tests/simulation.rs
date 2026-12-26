@@ -180,7 +180,7 @@ fn seeds_reach_large_images_with_crashes_and_blocks_out_of_order() {
 
 #[test]
 fn seeds_reach_lost_lines_at_every_moment() {
-    let mut reached = [0; 10];
+    let mut reached = [0; 11];
     for run in RUNS.iter() {
         let mut lost = BTreeSet::new();
         for event in &run.events {
@@ -207,6 +207,7 @@ fn seeds_reach_lost_lines_at_every_moment() {
                 EventKind::LineSilent { .. } => reached[7] += 1,
                 EventKind::ImageFailed { .. } => reached[8] += 1,
                 EventKind::LateLineMessageIgnored(_) => reached[9] += 1,
+                EventKind::AnswerLost { .. } => reached[10] += 1,
                 _ => {}
             }
         }
@@ -500,6 +501,7 @@ fn run_follows_the_given_conditions() {
         }],
         crashes: vec![(Duration::from_secs(20), Crash::Kill)],
         cuts: Vec::new(),
+        lost_answers: Vec::new(),
         failures: Vec::new(),
         bad_blocks: Vec::new(),
     };
@@ -739,6 +741,7 @@ fn one_image(reads: &[(u64, u64, u64)], crash: Option<(u64, Crash)>) -> Conditio
         reads: reads.collect(),
         crashes: crashes.collect(),
         cuts: Vec::new(),
+        lost_answers: Vec::new(),
         failures: Vec::new(),
         bad_blocks: Vec::new(),
     }

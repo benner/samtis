@@ -97,6 +97,10 @@ pub enum EventKind {
         image: ImageId,
         silent_for: Duration,
     },
+    AnswerLost {
+        block: Block,
+        waited: Duration,
+    },
     ConnectStarted {
         image: ImageId,
         attempt: u32,

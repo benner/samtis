@@ -195,7 +195,9 @@ impl Core {
                 if is_fetching {
                     step.actions.push(Action::Fetch(block));
                     step.report(now, EventKind::FetchRequested { block, read });
-                    self.images[image.0].silence.blocks_requested(now, 1, step);
+                    self.images[image.0]
+                        .silence
+                        .blocks_requested(now, number..number + 1, step);
                 }
             }
         }
@@ -258,7 +260,9 @@ impl Core {
                 }
                 step.actions
                     .push(Action::FetchInBackground { first, count });
-                image.silence.blocks_requested(now, count, step);
+                image
+                    .silence
+                    .blocks_requested(now, first.number..first.number + count, step);
                 step.report(
                     now,
                     EventKind::BackgroundRequested {
@@ -404,7 +408,9 @@ impl Core {
             let read = pending_block.readers[0];
             step.actions.push(Action::Fetch(block));
             step.report(now, EventKind::FetchRequested { block, read });
-            state.silence.blocks_requested(now, 1, step);
+            state
+                .silence
+                .blocks_requested(now, block.number..block.number + 1, step);
         }
     }
 
@@ -429,7 +435,11 @@ impl Core {
         step.actions.push(Action::Write(block));
         step.report(now, EventKind::BlockFetched(block));
         self.images[block.image.0].trust.block_arrived();
-        self.images[block.image.0].silence.block_arrived(now);
+        self.images[block.image.0].silence.block_arrived(
+            now,
+            pending_block.requested,
+            block.number,
+        );
         self.images[block.image.0].rejections.forget(block.number);
         if let Some(background) = &mut self.background {
             background.measure(now, self.images[block.image.0].length_of(block), step);
@@ -448,7 +458,9 @@ impl Core {
             .remove(&block)
             .expect("a rejected block was requested");
         assert_eq!(pending_block.stage, Stage::Fetching, "{block:?}");
-        image.silence.block_arrived(now);
+        image
+            .silence
+            .block_arrived(now, pending_block.requested, block.number);
         let (attempt, verdict) = image.rejections.add(now, block.number);
         step.report(now, EventKind::BlockRejected { block, attempt });
         if let Some(background) = &mut self.background {
@@ -498,7 +510,9 @@ impl Core {
                 let read = pending_block.readers[0];
                 step.actions.push(Action::Fetch(block));
                 step.report(now, EventKind::FetchRequested { block, read });
-                image.silence.blocks_requested(now, 1, step);
+                image
+                    .silence
+                    .blocks_requested(now, block.number..block.number + 1, step);
             }
             _ => image.return_to_background(block.number),
         }

@@ -6,6 +6,7 @@ use crate::disk::Crash;
 use crate::random::Random;
 
 const PAGE_SIZE: u64 = 4096;
+const READS_AROUND_A_LOST_ANSWER: u64 = 40;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct PlannedRead {
@@ -57,6 +58,7 @@ pub struct Conditions {
     pub cuts: Vec<Cut>,
     pub failures: Vec<(Duration, ImageId)>,
     pub bad_blocks: Vec<BadBlock>,
+    pub lost_answers: Vec<Block>,
 }
 
 impl Conditions {
@@ -70,6 +72,29 @@ impl Conditions {
         let fastest = self.bytes_per_second.max(changed.unwrap_or_default());
         let measured = SPEED_INTERVAL + self.longest_extra_delay;
         fastest * measured.as_micros() as u64 / SPEED_INTERVAL.as_micros() as u64
+    }
+
+    fn lose_an_answer_among_many_reads(&mut self, random: &mut Random) {
+        let image = ImageId(random.number(0..=self.image_sizes.len() as u64 - 1) as usize);
+        let size = self.image_sizes[image.0].max(READS_AROUND_A_LOST_ANSWER * BLOCK_SIZE);
+        self.image_sizes[image.0] = size;
+        let block_count = size.div_ceil(BLOCK_SIZE);
+        let lost = random.number(0..=block_count - 1);
+        self.lost_answers.push(Block {
+            image,
+            number: lost,
+        });
+        let mut at = random.microseconds(0..=1_000_000);
+        for position in 0..READS_AROUND_A_LOST_ANSWER {
+            let number = (lost + position) % block_count;
+            self.reads.push(PlannedRead {
+                at,
+                image,
+                offset: number * BLOCK_SIZE,
+                length: BLOCK_SIZE,
+            });
+            at += random.microseconds(500_000..=2_000_000);
+        }
     }
 
     pub(crate) fn random(random: &mut Random) -> Self {
@@ -92,6 +117,7 @@ impl Conditions {
             cuts: Vec::new(),
             failures: Vec::new(),
             bad_blocks: Vec::new(),
+            lost_answers: Vec::new(),
         };
         let mut at = Duration::ZERO;
         for _ in 0..random.number(1..=60) {
@@ -161,6 +187,15 @@ impl Conditions {
                 at: random.microseconds(0..=end.as_micros() as u64),
                 bytes_per_second: random.number(1_000_000..=fastest_line),
             });
+        }
+        for _ in 0..random.number(0..=2) * random.number(0..=1) {
+            let read = random.number(0..=conditions.reads.len() as u64 - 1) as usize;
+            let PlannedRead { image, offset, .. } = conditions.reads[read];
+            let number = offset / BLOCK_SIZE;
+            conditions.lost_answers.push(Block { image, number });
+        }
+        if random.number(0..=3) == 0 {
+            conditions.lose_an_answer_among_many_reads(random);
         }
         conditions
     }
