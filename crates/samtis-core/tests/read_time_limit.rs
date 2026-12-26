@@ -140,3 +140,24 @@ fn read_waits_for_good_when_asked_to() {
     assert_eq!(failed(&woke), []);
     assert_eq!(without_timers(&ready), [Action::Fetch(numbered(7))]);
 }
+
+#[test]
+fn only_reads_that_miss_blocks_of_the_lost_image_get_a_time_limit() {
+    let other = ImageId(1);
+    let mut core = Core::new(&[IMAGE_SIZE, IMAGE_SIZE]);
+    core.handle(at(0), read(1, 7, 1));
+    core.handle(at(1), Input::BlockFetched(numbered(7)));
+    core.handle(
+        at(2),
+        Input::ReadArrived {
+            image: other,
+            read: ReadId(2),
+            offset: 0,
+            length: BLOCK_SIZE,
+        },
+    );
+
+    let lost = core.handle(at(3), Input::LineLost(IMAGE));
+
+    assert_eq!(lost.actions, [Action::WakeAt(at(4))]);
+}
