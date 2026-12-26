@@ -124,6 +124,10 @@ pub enum EventKind {
         attempt: u32,
     },
     BlockUnreadable(Block),
+    UnreadableRetried {
+        image: ImageId,
+        blocks: u64,
+    },
     LineRestored {
         image: ImageId,
         lost_for: Duration,

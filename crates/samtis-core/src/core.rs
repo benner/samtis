@@ -253,6 +253,14 @@ impl Core {
             if !image.has_line() {
                 continue;
             }
+            let id = ImageId(position);
+            let numbers = [0, u64::MAX].map(|number| Block { image: id, number });
+            let has_pending = self.pending_blocks.range(numbers[0]..=numbers[1]).next();
+            if has_pending.is_none()
+                && let Some(blocks) = image.retry_unreadable()
+            {
+                step.report(now, EventKind::UnreadableRetried { image: id, blocks });
+            }
             let block_count = image.block_count();
             let numbered = |number| Block {
                 image: ImageId(position),
@@ -501,6 +509,7 @@ impl Core {
             block.number,
         );
         self.images[block.image.0].rejections.forget(block.number);
+        self.images[block.image.0].unreadable.remove(block);
         if let Some(background) = &mut self.background {
             background.measure(now, self.images[block.image.0].length_of(block), step);
             background.round_trip_finished(now, pending_block.requested, step);

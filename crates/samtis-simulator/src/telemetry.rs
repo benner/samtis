@@ -435,6 +435,7 @@ impl Telemetry {
             }
             EventKind::FetchRequested { .. }
             | EventKind::FetchShared { .. }
+            | EventKind::UnreadableRetried { .. }
             | EventKind::ReadFailed { .. }
             | EventKind::ReadAnswered { .. } => true,
         };
