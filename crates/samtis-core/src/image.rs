@@ -12,6 +12,7 @@ pub(crate) struct Image {
     size: u64,
     pub(crate) here: BlockSet,
     pub(crate) unreadable: BlockSet,
+    has_retried_unreadable: bool,
     pub(crate) rejections: Rejections,
     pub(crate) saver: Saver,
     pub(crate) next_in_background: u64,
@@ -29,6 +30,7 @@ impl Image {
             size,
             here: BlockSet::new(size.div_ceil(BLOCK_SIZE)),
             unreadable: BlockSet::new(size.div_ceil(BLOCK_SIZE)),
+            has_retried_unreadable: false,
             rejections: Rejections::default(),
             saver: Saver::new(id),
             next_in_background: 0,
@@ -70,6 +72,18 @@ impl Image {
             self.next_in_background += 1;
         }
         false
+    }
+
+    pub(crate) fn retry_unreadable(&mut self) -> Option<u64> {
+        let blocks = self.unreadable.count();
+        let is_wanted = blocks > 0 && !self.has_retried_unreadable && self.rejections.is_empty();
+        if !is_wanted || self.find_background_work(|_| false) {
+            return None;
+        }
+        self.has_retried_unreadable = true;
+        self.unreadable.clear();
+        self.next_in_background = 0;
+        Some(blocks)
     }
 
     pub(crate) fn length_of(&self, block: Block) -> u64 {

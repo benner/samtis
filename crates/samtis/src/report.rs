@@ -52,6 +52,10 @@ impl Report {
                 let text = format!("the source does not deliver the data at byte {position}");
                 (block.image, text)
             }
+            EventKind::UnreadableRetried { image, blocks } => (
+                *image,
+                format!("trying {blocks} unreadable blocks once more"),
+            ),
             EventKind::LineLost { image, .. } => (*image, "the line is lost".to_string()),
             EventKind::ConnectFailed { image, pause } => {
                 let text = format!("no connection, next try in {} s", pause.as_secs());
@@ -130,6 +134,7 @@ mod tests {
         let image = ImageId(0);
         let events = [
             EventKind::BlockUnreadable(Block { image, number: 2 }),
+            EventKind::UnreadableRetried { image, blocks: 9 },
             EventKind::LineLost { image, blocks: 3 },
             EventKind::ConnectFailed {
                 image,
@@ -150,6 +155,7 @@ mod tests {
 
         let expected = [
             "disk.img: the source does not deliver the data at byte 131072",
+            "disk.img: trying 9 unreadable blocks once more",
             "disk.img: the line is lost",
             "disk.img: no connection, next try in 4 s",
             "disk.img: connected again after 7 s",

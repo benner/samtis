@@ -1,4 +1,4 @@
-use alloc::collections::BTreeMap;
+use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::vec::Vec;
 use core::time::Duration;
 
@@ -18,6 +18,7 @@ pub(crate) enum Verdict {
 #[derive(Default)]
 pub(crate) struct Rejections {
     blocks: BTreeMap<u64, Rejection>,
+    paused: BTreeSet<(Duration, u64)>,
 }
 
 impl Rejections {
@@ -37,11 +38,16 @@ impl Rejections {
         }
         let retry_at = now + RETRY_PAUSE;
         rejection.retry_at = Some(retry_at);
+        self.paused.insert((retry_at, number));
         (attempts, Verdict::RetryAt(retry_at))
     }
 
     pub(crate) fn forget(&mut self, number: u64) {
         self.blocks.remove(&number);
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.blocks.is_empty()
     }
 
     pub(crate) fn is_paused(&self, number: u64) -> bool {
@@ -51,11 +57,14 @@ impl Rejections {
 
     pub(crate) fn take_due(&mut self, now: Duration) -> Vec<u64> {
         let mut due = Vec::new();
-        for (&number, rejection) in &mut self.blocks {
-            if rejection.retry_at.is_some_and(|retry_at| now >= retry_at) {
-                rejection.retry_at = None;
-                due.push(number);
-            }
+        while let Some(&(retry_at, number)) = self.paused.first()
+            && now >= retry_at
+        {
+            self.paused.pop_first();
+            self.blocks
+                .entry(number)
+                .and_modify(|rejection| rejection.retry_at = None);
+            due.push(number);
         }
         due
     }

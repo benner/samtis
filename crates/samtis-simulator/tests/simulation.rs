@@ -275,6 +275,33 @@ fn seeds_reach_stops_at_every_moment() {
 }
 
 #[test]
+fn seeds_reach_a_second_try_with_both_results() {
+    let mut reached = [0; 3];
+    for run in RUNS.iter() {
+        let (mut unreadable, mut retried) = (BTreeSet::new(), BTreeSet::new());
+        for event in &run.events {
+            match event.kind {
+                EventKind::BlockUnreadable(block) => {
+                    unreadable.insert(block);
+                    reached[0] += u64::from(retried.contains(&block));
+                }
+                EventKind::UnreadableRetried { image, .. } => {
+                    reached[1] += 1;
+                    let of_image = unreadable.iter().filter(|block| block.image == image);
+                    retried.extend(of_image.copied());
+                }
+                EventKind::BlockFetched(block) => {
+                    reached[2] += u64::from(retried.remove(&block));
+                }
+                _ => {}
+            }
+        }
+    }
+
+    assert!(reached.iter().all(|&count| count > 10), "{reached:?}");
+}
+
+#[test]
 fn seeds_reach_bad_answers_at_every_moment() {
     let mut reached = [0; 6];
     for run in RUNS.iter() {

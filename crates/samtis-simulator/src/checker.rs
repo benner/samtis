@@ -83,6 +83,7 @@ struct Progress {
     is_lost: bool,
     has_failed: bool,
     lost_since: Duration,
+    retried: Option<u64>,
 }
 
 #[derive(Default)]
@@ -114,6 +115,7 @@ impl Checker {
             is_lost: false,
             has_failed: false,
             lost_since: Duration::ZERO,
+            retried: None,
         });
         Self {
             images: images.collect(),
@@ -173,6 +175,7 @@ impl Checker {
         if self.a_read_waits_for_the_line() {
             return Err(Problem::BackgroundDuringRead(block));
         }
+        self.retry_unreadable();
         let first_missing = self.first_missing();
         if !self.requested.insert(block) {
             return Err(Problem::FetchedTwice(block));
@@ -191,6 +194,39 @@ impl Checker {
         BackgroundState {
             read_waits: self.a_read_waits_for_the_line(),
             blocks_are_missing: self.first_missing().is_some(),
+        }
+    }
+
+    fn retry_unreadable(&mut self) {
+        for position in 0..self.images.len() {
+            let is_of_image = |block: &&Block| block.image == ImageId(position);
+            let unreadable = self.unreadable.iter().filter(is_of_image).count() as u64;
+            let is_pending = |block: &&Block| {
+                !self.written.contains(block) && !self.saved_at_start.contains(block)
+            };
+            let progress = &self.images[position];
+            let is_wanted = unreadable > 0
+                && progress.retried.is_none()
+                && !progress.is_lost
+                && !self.bad_answers.keys().any(|block| is_of_image(&block))
+                && !self
+                    .requested
+                    .iter()
+                    .filter(is_of_image)
+                    .any(|block| is_pending(&block));
+            let is_missing = |number: u64| {
+                let block = Block {
+                    image: ImageId(position),
+                    number,
+                };
+                !self.requested.contains(&block) && !self.unreadable.contains(&block)
+            };
+            if is_wanted && !(0..progress.block_count).any(is_missing) {
+                self.unreadable
+                    .retain(|block| block.image != ImageId(position));
+                self.images[position].retried = Some(unreadable);
+                self.images[position].first_missing = 0;
+            }
         }
     }
 
@@ -441,6 +477,11 @@ impl Checker {
                 read,
                 waited,
             } => self.answer_reported(image, read, waited, true),
+            EventKind::UnreadableRetried { image, blocks } => {
+                self.retry_unreadable();
+                let is_true = self.images[image.0].retried == Some(blocks);
+                is_true.then_some(()).ok_or(wrong)
+            }
             _ => Ok(()),
         }
     }
@@ -523,6 +564,7 @@ impl Checker {
             progress.first_missing = 0;
             progress.is_lost = false;
             progress.has_failed = false;
+            progress.retried = None;
         }
         self.requested.clone_from(map);
         self.reported_requests.clone_from(map);
@@ -542,8 +584,11 @@ impl Checker {
         {
             return Err(Problem::NeverConnected(ImageId(position)));
         }
-        if in_background && let Some(block) = self.first_missing() {
-            return Err(Problem::NeverFetched(block));
+        if in_background {
+            self.retry_unreadable();
+            if let Some(block) = self.first_missing() {
+                return Err(Problem::NeverFetched(block));
+            }
         }
         if let Some(block) = self.requested.difference(map).next() {
             return Err(Problem::NeverSaved(*block));
