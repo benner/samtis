@@ -1,7 +1,7 @@
-use std::fs::{self, File};
-use std::io::{self, Seek, SeekFrom};
+use std::fs::File;
+use std::io::{self, ErrorKind, Seek, SeekFrom};
 use std::os::unix::fs::FileExt;
-use std::path::{Path, PathBuf};
+use std::path::{Path, absolute};
 use std::sync::mpsc::{Sender, channel};
 use std::thread;
 
@@ -10,23 +10,26 @@ use samtis_core::BLOCK_SIZE;
 use crate::source::{Answers, Line, Source};
 
 pub struct LocalFile {
-    path: PathBuf,
+    path: String,
 }
 
 impl LocalFile {
     pub fn new(path: &Path) -> io::Result<Self> {
-        let path = fs::canonicalize(path)?;
+        let not_text = || io::Error::new(ErrorKind::InvalidFilename, "the path is not UTF-8 text");
+        let path = absolute(path)?.into_os_string().into_string();
+        let path = path.map_err(|_| not_text())?;
+        File::open(&path)?;
         Ok(Self { path })
     }
 }
 
 impl Source for LocalFile {
     fn address(&self) -> String {
-        format!("file://{}", self.path.display())
+        format!("file://{}", self.path)
     }
 
     fn size(&self) -> io::Result<u64> {
-        if self.path.is_dir() {
+        if Path::new(&self.path).is_dir() {
             return Err(io::ErrorKind::IsADirectory.into());
         }
         File::open(&self.path)?.seek(SeekFrom::End(0))
