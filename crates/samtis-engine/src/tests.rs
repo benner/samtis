@@ -1,6 +1,9 @@
 use std::env;
+use std::ffi::OsStr;
 use std::fs;
 use std::io;
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 use std::process;
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
@@ -258,7 +261,12 @@ fn saved_blocks_are_not_requested_again_after_a_restart() {
     wait_until_saved(&events, 18);
 
     let mut requested = source.requested();
-    assert_eq!(requested[..2], [5, 6]);
+    assert_eq!(
+        requested[..4],
+        [5, 6, 5, 6],
+        "two reads and two comparisons"
+    );
+    requested.drain(..2);
     requested.sort_unstable();
     assert_eq!(requested, (0..20).collect::<Vec<u64>>());
     let bytes = engine.read(IMAGE, 0, u64::MAX).unwrap();
@@ -393,6 +401,78 @@ fn local_file_that_became_shorter_gives_an_error_and_no_zeros() {
 
     assert!(engine.read(IMAGE, 7 * BLOCK_SIZE, 1).is_err());
     assert!(engine.read(IMAGE, 0, 1).is_ok());
+}
+
+fn download_some_blocks(folder: &TestFolder, source: NamedSource) {
+    let (engine, events) = folder.start(vec![source]);
+    engine.read(IMAGE, 5 * BLOCK_SIZE, 2 * BLOCK_SIZE).unwrap();
+    wait_until_saved(&events, 2);
+}
+
+#[test]
+fn other_disk_behind_the_same_name_is_refused() {
+    let folder = TestFolder::new("other-disk");
+    let size = 20 * BLOCK_SIZE;
+    let right = folder.write("right", &content(size, 1));
+    let wrong = folder.write("wrong", &content(size, 2));
+    let link = folder.0.join("by-id");
+    symlink(&right, &link).unwrap();
+    download_some_blocks(&folder, local("disk.img", &link));
+
+    fs::remove_file(&link).unwrap();
+    symlink(&wrong, &link).unwrap();
+    let error = folder.error(vec![local("disk.img", &link)]);
+    let other_name = folder.error(vec![local("disk.img", &right)]);
+    fs::remove_file(&link).unwrap();
+    fs::rename(&right, folder.0.join("moved")).unwrap();
+    symlink(folder.0.join("moved"), &link).unwrap();
+    let (engine, _events) = folder.start(vec![local("disk.img", &link)]);
+
+    let start = format!("file://{}: its data differs from", link.display());
+    assert!(error.starts_with(&start), "{error}");
+    assert!(other_name.contains("right"), "{other_name}");
+    assert!(engine.read(IMAGE, 0, size).unwrap() == content(size, 1));
+}
+
+#[test]
+fn restart_compares_only_what_the_source_can_deliver() {
+    let folder = TestFolder::new("compare");
+    let source = TestSource::new(20, Behavior::Works);
+    download_some_blocks(&folder, source.named().remove(0));
+
+    source.set(Behavior::LosesTheLine);
+    let lost = folder.error(source.named());
+    source.set(Behavior::Fails);
+    let (engine, _events) = folder.start(source.named());
+
+    assert_eq!(lost, "test://source: connection aborted");
+    assert!(engine.read(IMAGE, 5 * BLOCK_SIZE, BLOCK_SIZE).unwrap() == source.block(5));
+}
+
+#[test]
+fn empty_blocks_are_not_compared() {
+    let folder = TestFolder::new("compare-empty");
+    let source = TestSource::new(20, Behavior::Works);
+    let (engine, events) = folder.start(source.named());
+    engine.read(IMAGE, 3 * BLOCK_SIZE, 1).unwrap();
+    wait_until_saved(&events, 1);
+    drop(engine);
+
+    let (engine, _events) = folder.start(source.named());
+
+    assert_eq!(engine.images().next().unwrap().blocks_at_start, 1);
+    assert_eq!(source.requested(), [3]);
+}
+
+#[test]
+fn path_that_is_not_text_is_refused() {
+    let folder = TestFolder::new("not-text");
+    let path = folder.0.join(OsStr::from_bytes(b"case\xff"));
+    fs::write(&path, "data").unwrap();
+
+    let error = LocalFile::new(&path).err().unwrap();
+
+    assert_eq!(error.to_string(), "the path is not UTF-8 text");
 }
 
 #[test]

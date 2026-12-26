@@ -9,6 +9,7 @@ use std::thread::{self, JoinHandle};
 use samtis_core::{Block, Core, Event, ImageId};
 use samtis_store::{DataFile, Folder, OpenError};
 
+use crate::earlier_data;
 use crate::event_loop::{EventLoop, ImageState, SaveTask};
 use crate::message::Message;
 use crate::source::{Answers, NamedSource, Source};
@@ -18,6 +19,7 @@ use crate::worker;
 pub enum StartError {
     Source { address: String, error: io::Error },
     Store(OpenError),
+    OtherData { address: String },
 }
 
 impl Display for StartError {
@@ -25,6 +27,11 @@ impl Display for StartError {
         match self {
             Self::Source { address, error } => write!(formatter, "{address}: {error}"),
             Self::Store(error) => error.fmt(formatter),
+            Self::OtherData { address } => write!(
+                formatter,
+                "{address}: its data differs from what was downloaded before, \
+                 use a new folder for another disk"
+            ),
         }
     }
 }
@@ -80,10 +87,14 @@ impl Engine {
             })?;
             let files = folder.open_image(&name, &address, size);
             let files = files.map_err(StartError::Store)?;
-            let numbers = files.map.blocks();
-            let already_saved = saved.len();
-            saved.extend(numbers.map(|number| Block { image, number }));
-            let blocks_at_start = (saved.len() - already_saved) as u64;
+            let numbers: Vec<u64> = files.map.blocks().collect();
+            match earlier_data::is_from(&*source, &files.data, size, &numbers) {
+                Ok(true) => {}
+                Ok(false) => return Err(StartError::OtherData { address }),
+                Err(error) => return Err(StartError::Source { address, error }),
+            }
+            let blocks_at_start = numbers.len() as u64;
+            saved.extend(numbers.into_iter().map(|number| Block { image, number }));
             let (data, mut map) = (Arc::new(files.data), files.map);
             let written = data.clone();
             let (writer, writing) = worker::start(
