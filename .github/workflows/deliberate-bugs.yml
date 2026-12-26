@@ -31,7 +31,8 @@ jobs:
           echo "CHANGES=$RUNNER_TEMP/changes.diff" >> "$GITHUB_ENV"
       - name: Require a failing test for every bug
         run: |-
-          cargo mutants --package samtis-core --test-workspace true \
+          cargo mutants --package samtis-core \
+            --test-package samtis-core,samtis-simulator \
             --jobs 2 --timeout 180 --output target \
             ${CHANGES:+--in-diff "$CHANGES"} || [ $? -eq 3 ]
           [ ! -s target/mutants.out/missed.txt ]
