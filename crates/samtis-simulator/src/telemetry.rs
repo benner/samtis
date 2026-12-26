@@ -56,6 +56,7 @@ pub(crate) struct Telemetry {
     round_trip: Duration,
     shortest_round_trip: Option<Duration>,
     round_trip_since: Duration,
+    round_trip_is_old: bool,
     background_started: bool,
     held_since: Option<Duration>,
     saves: BTreeMap<ImageId, Save>,
@@ -229,6 +230,14 @@ impl Telemetry {
         self.blocks_not_written = self.blocks_not_written.saturating_sub(gone);
     }
 
+    fn check_age_of_round_trip(&mut self, now: Duration) {
+        let is_due = now - self.round_trip_since >= ROUND_TRIP_INTERVAL;
+        if self.blocks_not_written == 0 && is_due && !self.round_trip_is_old {
+            self.round_trip_is_old = true;
+            self.round_trip_since = now;
+        }
+    }
+
     fn is_on_the_way(&self, image: ImageId) -> bool {
         self.requested.keys().any(|block| block.image == image)
     }
@@ -325,6 +334,7 @@ impl Telemetry {
                 blocks_not_written,
                 ..
             } => {
+                self.check_age_of_round_trip(now);
                 self.blocks_not_written += count;
                 blocks_not_written == self.blocks_not_written
             }
@@ -338,12 +348,13 @@ impl Telemetry {
             }
             EventKind::RoundTripMeasured { shortest } => {
                 let previous = self.shortest_round_trip.replace(shortest);
-                let is_old = now - self.round_trip_since >= ROUND_TRIP_INTERVAL;
-                let is_shorter = previous.is_none_or(|previous| shortest < previous);
-                if previous.is_none() || !is_shorter {
+                if previous.is_none() {
                     self.round_trip_since = now;
                 }
-                shortest == self.round_trip && (is_shorter || is_old)
+                let is_shorter = previous.is_none_or(|previous| shortest < previous);
+                let is_allowed = is_shorter || self.round_trip_is_old;
+                self.round_trip_is_old &= is_shorter;
+                shortest == self.round_trip && is_allowed
             }
             EventKind::SpeedMeasured {
                 average_bytes_per_second,
@@ -373,10 +384,11 @@ impl Telemetry {
     }
 
     pub(crate) fn step_finished(
-        &self,
+        &mut self,
         now: Duration,
         background_state: BackgroundState,
     ) -> Result<(), Problem> {
+        self.check_age_of_round_trip(now);
         let is_overdue = |since: Duration| now - since > SILENCE_LIMIT;
         if let Some((image, _)) = self
             .silent_since

@@ -181,3 +181,14 @@ fn many_bad_blocks_do_not_slow_down_the_background() {
     let last = report.events.iter().rfind(is_fetched).unwrap().at;
     assert!(last < Duration::from_secs(40), "{last:?}");
 }
+
+#[test]
+fn round_trip_of_an_unreadable_block_may_be_measured_again_every_thirty_seconds() {
+    let conditions = conditions(u32::MAX, true, &[40_000, 60_000, 72_000, 85_000]);
+    let report = run_in(&conditions, 1, &mut Core::new(&[])).unwrap();
+
+    let is_late = |event: &&Event| event.at > Duration::from_secs(50);
+    let is_round_trip = |event: &&Event| matches!(event.kind, EventKind::RoundTripMeasured { .. });
+    let measured = report.events.iter().filter(is_late).filter(is_round_trip);
+    assert_eq!(measured.count(), 2);
+}
