@@ -1,6 +1,6 @@
-use std::fs::File;
+use std::fs::{self, File};
 use std::io::{self, ErrorKind, Seek, SeekFrom};
-use std::os::unix::fs::FileExt;
+use std::os::unix::fs::{FileExt, FileTypeExt};
 use std::path::{Path, absolute};
 use std::sync::mpsc::{Sender, channel};
 use std::thread;
@@ -18,6 +18,11 @@ impl LocalFile {
         let not_text = || io::Error::new(ErrorKind::InvalidFilename, "the path is not UTF-8 text");
         let path = absolute(path)?.into_os_string().into_string();
         let path = path.map_err(|_| not_text())?;
+        let kind = fs::metadata(&path)?.file_type();
+        if !kind.is_file() && !kind.is_block_device() {
+            let error = "neither a file nor a disk";
+            return Err(io::Error::new(ErrorKind::InvalidInput, error));
+        }
         File::open(&path)?;
         Ok(Self { path })
     }
@@ -29,9 +34,6 @@ impl Source for LocalFile {
     }
 
     fn size(&self) -> io::Result<u64> {
-        if Path::new(&self.path).is_dir() {
-            return Err(io::ErrorKind::IsADirectory.into());
-        }
         File::open(&self.path)?.seek(SeekFrom::End(0))
     }
 

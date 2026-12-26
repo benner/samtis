@@ -245,7 +245,7 @@ mod tests {
     #[test]
     fn disconnect_closes_the_line_and_is_reported_once() {
         let (messages, _waiting) = channel();
-        let source = Arc::new(LocalFile::new(Path::new("/dev/null")).unwrap());
+        let source = Arc::new(LocalFile::new(Path::new("/proc/self/exe")).unwrap());
         let image = ImageId(0);
         let answers = Answers {
             image,
