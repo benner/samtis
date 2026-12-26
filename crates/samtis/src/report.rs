@@ -68,6 +68,11 @@ impl Report {
         Some(format!("{}: {text}", self.images[image.0].name))
     }
 
+    pub(crate) fn failed_disk(&self, image: ImageId, error: &str) -> String {
+        let name = &self.images[image.0].name;
+        format!("{name}: cannot save data: {error}; only saved data can be read until a restart")
+    }
+
     fn count(&mut self, image: ImageId) -> Option<u64> {
         let image = &mut self.images[image.0];
         let before = image.percent();

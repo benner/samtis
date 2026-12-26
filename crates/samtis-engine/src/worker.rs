@@ -2,10 +2,13 @@ use std::io;
 use std::sync::mpsc::{Sender, channel};
 use std::thread::{self, JoinHandle};
 
+use samtis_core::ImageId;
+
 use crate::message::Message;
 
 pub(crate) fn start<Task: Send + 'static>(
     messages: Sender<Message>,
+    image: ImageId,
     mut work: impl FnMut(Task) -> io::Result<Message> + Send + 'static,
 ) -> (Sender<Task>, JoinHandle<()>) {
     let (tasks, waiting) = channel();
@@ -13,7 +16,8 @@ pub(crate) fn start<Task: Send + 'static>(
         for task in waiting {
             let result = work(task);
             let has_failed = result.is_err();
-            let _ = messages.send(result.unwrap_or_else(Message::DiskFailed));
+            let _ =
+                messages.send(result.unwrap_or_else(|error| Message::DiskFailed { image, error }));
             if has_failed {
                 return;
             }
@@ -29,7 +33,7 @@ mod tests {
     #[test]
     fn worker_reports_an_error_and_does_nothing_afterwards() {
         let (messages, received) = channel();
-        let (tasks, thread) = start(messages, |is_good: bool| {
+        let (tasks, thread) = start(messages, ImageId(1), |is_good: bool| {
             let error = || io::Error::other("the disk is full");
             is_good.then_some(Message::Stop).ok_or_else(error)
         });
@@ -42,7 +46,13 @@ mod tests {
         let received: Vec<Message> = received.iter().collect();
         assert!(matches!(
             received[..],
-            [Message::Stop, Message::DiskFailed(_)]
+            [
+                Message::Stop,
+                Message::DiskFailed {
+                    image: ImageId(1),
+                    ..
+                }
+            ]
         ));
     }
 }

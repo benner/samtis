@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::thread;
 
-use samtis_core::Event;
+use samtis_core::{Event, EventKind};
 use samtis_engine::{Engine, LocalFile, NamedSource};
 use samtis_mount::Mount;
 use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
@@ -57,17 +57,30 @@ pub(crate) fn serve(
         println!("{line}");
     }
     engine.start_background();
-    wait_for_the_end(&received, &mut report);
+    wait_for_the_end(&received, &engine, &mut report);
     let unmounted = mounted.unmount().map_err(at_mount);
-    if let Some(failure) = engine.failure() {
-        return Err(failure.into());
+    let failures = engine.images().filter_map(|image| {
+        let failure = engine.failure(image.id)?;
+        Some(report.failed_disk(image.id, failure))
+    });
+    let failures: Vec<String> = failures.collect();
+    if failures.is_empty() {
+        Ok(unmounted?)
+    } else {
+        Err(failures.join(", ").into())
     }
-    Ok(unmounted?)
 }
 
-fn wait_for_the_end(received: &Receiver<Notice>, report: &mut Report) {
+fn wait_for_the_end(received: &Receiver<Notice>, engine: &Engine, report: &mut Report) {
     while let Ok(Notice::Event(event)) = received.recv() {
-        if let Some(line) = report.line(&event.kind) {
+        let line = match event.kind {
+            EventKind::DiskFailed { image, .. } => {
+                let failure = engine.failure(image);
+                failure.map(|error| report.failed_disk(image, error))
+            }
+            kind => report.line(&kind),
+        };
+        if let Some(line) = line {
             println!("{line}");
         }
     }
