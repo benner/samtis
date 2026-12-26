@@ -1,0 +1,7 @@
+#!/bin/sh
+for program in /usr/lib/ssh/sftp-server /usr/lib/openssh/sftp-server; do
+    if [ -x "$program" ]; then
+        exec "$program"
+    fi
+done
+exit 1

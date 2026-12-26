@@ -1,6 +1,7 @@
 use std::env;
 use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader, Read};
+use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
 use std::process::{self, Child, Command, Output, Stdio};
 use std::thread;
@@ -209,6 +210,31 @@ fn hangup_is_ignored_under_nohup() {
 
     assert_eq!(fs::read(folder.mounted("disk.img")).unwrap().len(), 100);
     assert_eq!(program.stop("-INT"), (Some(0), String::new()));
+}
+
+#[test]
+fn image_over_ssh_survives_ctrl_c_in_a_terminal() {
+    let folder = TestFolder::new("ssh");
+    let (address, content) = folder.image("disk.img", 5_000_000);
+    let address = address.replace("file://", "sftp://server");
+    let programs = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/programs");
+    let path = format!("{programs}:{}", env::var("PATH").unwrap());
+    let mount = folder.images().join("mount");
+    let mut command = folder.command(&[&address]);
+    command.env("PATH", path).process_group(0);
+    let mut program = Program::start(&mut command, mount);
+    program.wait_for("disk.img: 100% is here");
+    let is_equal = fs::read(folder.mounted("disk.img")).unwrap() == content;
+
+    let group = format!("-{}", program.child.id());
+    let sent = Command::new("kill").args(["-INT", "--", &group]).status();
+    let mut rest = String::new();
+    program.lines.read_to_string(&mut rest).unwrap();
+
+    assert!(is_equal);
+    assert!(sent.unwrap().success());
+    assert!(!rest.contains("lost"), "{rest}");
+    assert_eq!(program.end(), (Some(0), String::new()));
 }
 
 #[test]

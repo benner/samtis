@@ -1,0 +1,491 @@
+use std::fs;
+use std::io::{self, Cursor, ErrorKind, Write};
+use std::net::{TcpListener, TcpStream};
+use std::os::unix::net::UnixStream;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use samtis_core::{BLOCK_SIZE, ImageId};
+use samtis_engine::{Answers, Engine, Line, NamedSource, Source};
+
+use crate::address::Address;
+use crate::connection::Connection;
+use crate::protocol::{self, Answer, Request};
+use crate::sftp::Sftp;
+
+const IMAGE: ImageId = ImageId(0);
+const PATIENCE: Duration = Duration::from_secs(10);
+const REGULAR_FILE: u32 = 0o100_644;
+const FOLDER: u32 = 0o040_755;
+
+struct TestFolder(PathBuf);
+
+impl TestFolder {
+    fn new(name: &str) -> Self {
+        let name = format!("samtis-sftp-{name}-{}", std::process::id());
+        let path = std::env::temp_dir().join(name);
+        fs::create_dir_all(&path).unwrap();
+        Self(path)
+    }
+
+    fn engine(&self, source: impl Source) -> Engine {
+        let sources = vec![NamedSource {
+            name: "disk.img".to_string(),
+            source: Box::new(source),
+        }];
+        Engine::start(&self.0.join("images"), sources, Box::new(|_| {})).unwrap()
+    }
+}
+
+impl Drop for TestFolder {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn content(length: u64) -> Vec<u8> {
+    (0..length).map(|position| (position % 251) as u8).collect()
+}
+
+fn parsed(address: &str) -> Option<(Option<String>, String, Option<u16>, String)> {
+    let Address {
+        user,
+        host,
+        port,
+        path,
+    } = Address::parse(address)?;
+    Some((user, host, port, path))
+}
+
+#[test]
+fn addresses_are_understood() {
+    for (address, user, host, port, path) in [
+        ("sftp://server/disk.img", None, "server", None, "/disk.img"),
+        (
+            "sftp://me@server:2222/data/disk%20C.img",
+            Some("me"),
+            "server",
+            Some(2222),
+            "/data/disk C.img",
+        ),
+        ("sftp://a%40b@server/x", Some("a@b"), "server", None, "/x"),
+        ("sftp://[::1]/x", None, "::1", None, "/x"),
+        ("sftp://[::1]:22/x", None, "::1", Some(22), "/x"),
+    ] {
+        let expected = (
+            user.map(str::to_string),
+            host.to_string(),
+            port,
+            path.to_string(),
+        );
+        assert_eq!(parsed(address), Some(expected), "{address}");
+    }
+}
+
+#[test]
+fn wrong_addresses_are_refused() {
+    for address in [
+        "https://server/disk.img",
+        "sftp://server",
+        "sftp:///disk.img",
+        "sftp://-oProxyCommand=evil/disk.img",
+        "sftp://-l@server/disk.img",
+        "sftp://@server/disk.img",
+        "sftp://server:port/disk.img",
+        "sftp://[::1/disk.img",
+        "sftp://[::1]22/disk.img",
+        "sftp://server/disk%2",
+        "sftp://server/disk%zz",
+        "sftp://server/disk%+1",
+        "sftp://server/disk%00",
+        "sftp://server/disk%ff",
+        "sftp://server/",
+        "sftp://server/data/",
+        "sftp://server/data/..",
+    ] {
+        assert!(Sftp::new(address).is_none(), "{address}");
+    }
+}
+
+#[test]
+fn ssh_gets_only_what_the_address_says() {
+    for (address, expected) in [
+        ("sftp://server/x", vec!["-s", "--", "server", "sftp"]),
+        (
+            "sftp://me@server:2222/x",
+            vec!["-l", "me", "-p", "2222", "-s", "--", "server", "sftp"],
+        ),
+    ] {
+        let command = Sftp::new(address).unwrap().command();
+
+        let arguments: Vec<&str> = command
+            .get_args()
+            .filter_map(|text| text.to_str())
+            .collect();
+        let options = arguments.iter().filter(|text| **text == "-o").count();
+        assert!(arguments.contains(&"BatchMode=yes"));
+        assert_eq!(arguments[2 * options..], expected);
+    }
+}
+
+fn version() -> Vec<u8> {
+    Request::new(protocol::VERSION).number(3).into_bytes()
+}
+
+fn handle() -> Vec<u8> {
+    let handle = Request::new(protocol::HANDLE).number(0);
+    handle.text(b"file").into_bytes()
+}
+
+fn state(size: u64, mode: u32) -> Vec<u8> {
+    let state = Request::new(protocol::ATTRIBUTES)
+        .number(0)
+        .number(1 | 2 | 4);
+    let state = state.long_number(size).number(1000).number(1000);
+    state.number(mode).into_bytes()
+}
+
+fn status(number: u32, code: u32) -> Vec<u8> {
+    let status = Request::new(protocol::STATUS).number(number).number(code);
+    status.text(b"it broke").text(b"en").into_bytes()
+}
+
+fn opening_error(answers: &[Vec<u8>]) -> io::Error {
+    let input = Box::new(Cursor::new(answers.concat()));
+    let (output, process) = (Box::new(io::sink()), Box::new(()));
+    let opened = Connection::open(input, output, process, "/disk.img", PATIENCE);
+    opened.err().unwrap()
+}
+
+#[test]
+fn every_problem_while_opening_is_explained() {
+    let damaged = "the server sent a damaged message";
+    let no_size = Request::new(protocol::ATTRIBUTES).number(0).number(0);
+    let half_a_state = Request::new(protocol::ATTRIBUTES).number(0).number(1);
+    let only_size = Request::new(protocol::ATTRIBUTES).number(0).number(1);
+    let only_size = only_size.long_number(u64::MAX);
+    let missing = io::Error::from(ErrorKind::NotFound).to_string();
+    let denied = io::Error::from(ErrorKind::PermissionDenied).to_string();
+    for (answers, expected) in [
+        (vec![], "ssh ended without a connection"),
+        (vec![b"Welcome to the server".to_vec()], damaged),
+        (vec![vec![0; 8]], damaged),
+        (vec![version(), version()], damaged),
+        (vec![version(), status(0, 2)], &missing),
+        (vec![version(), status(0, 3)], &denied),
+        (
+            vec![version(), status(0, 4)],
+            "the server answered: it broke (4)",
+        ),
+        (
+            vec![version(), handle(), no_size.into_bytes()],
+            "the server does not tell the size",
+        ),
+        (
+            vec![version(), handle(), half_a_state.into_bytes()],
+            damaged,
+        ),
+        (vec![version(), handle(), state(4096, FOLDER)], "not a file"),
+        (
+            vec![version(), handle(), only_size.into_bytes()],
+            "the file is too large",
+        ),
+    ] {
+        assert_eq!(opening_error(&answers).to_string(), expected);
+    }
+}
+
+#[test]
+fn largest_file_is_accepted() {
+    let largest = u64::from(u32::MAX) * BLOCK_SIZE;
+    let answers = [version(), handle(), state(largest, REGULAR_FILE)];
+    let input = Box::new(Cursor::new(answers.concat()));
+    let (output, process) = (Box::new(io::sink()), Box::new(()));
+
+    let opened = Connection::open(input, output, process, "/disk.img", PATIENCE);
+
+    assert_eq!(opened.unwrap().size(), largest);
+}
+
+struct Ends(Arc<AtomicU32>);
+
+impl Drop for Ends {
+    fn drop(&mut self) {
+        self.0.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+#[test]
+fn silent_server_is_given_up_and_its_process_ends() {
+    let (input, _server) = UnixStream::pair().unwrap();
+    let ended = Arc::new(AtomicU32::new(0));
+    let process = Box::new(Ends(ended.clone()));
+
+    let limit = Duration::from_millis(50);
+    let (input, output) = (Box::new(input), Box::new(io::sink()));
+    let opened = Connection::open(input, output, process, "/disk.img", limit);
+
+    let error = opened.err().unwrap();
+    assert_eq!(error.to_string(), "the server does not answer");
+    assert_eq!(ended.load(Ordering::SeqCst), 1);
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Fault {
+    None,
+    ShortAnswers,
+    EmptyAnswer,
+    BadAnswer,
+    AnswerNobodyAskedFor,
+    WrongKind,
+    End,
+}
+
+#[derive(Clone)]
+struct FakeServer {
+    content: Vec<u8>,
+    fault: Fault,
+    faults_left: Arc<AtomicU32>,
+    connections: Arc<AtomicU32>,
+    reads: Arc<AtomicU32>,
+}
+
+impl FakeServer {
+    fn new(fault: Fault, faults: u32) -> Self {
+        Self {
+            content: content(3 * BLOCK_SIZE + 100),
+            fault,
+            faults_left: Arc::new(AtomicU32::new(faults)),
+            connections: Arc::default(),
+            reads: Arc::default(),
+        }
+    }
+
+    fn data(&self, number: u32, start: usize, length: usize) -> Vec<u8> {
+        let data = Request::new(protocol::DATA).number(number);
+        data.text(&self.content[start..start + length]).into_bytes()
+    }
+
+    fn serve(&self, mut stream: UnixStream) -> io::Result<()> {
+        loop {
+            let mut request = Answer::read(&mut stream)?;
+            let number = request.number()?;
+            let answer = match request.kind {
+                protocol::INIT => version(),
+                protocol::OPEN => handle(),
+                protocol::FILE_STATE => state(self.content.len() as u64, REGULAR_FILE),
+                _ => {
+                    self.reads.fetch_add(1, Ordering::SeqCst);
+                    assert_eq!(request.text()?, b"file");
+                    let start = request.long_number()? as usize;
+                    let length = request.number()? as usize;
+                    let take_one = |left: u32| left.checked_sub(1);
+                    let order = Ordering::SeqCst;
+                    let has_fault = self.faults_left.try_update(order, order, take_one);
+                    match self.fault {
+                        _ if has_fault.is_err() => self.data(number, start, length),
+                        Fault::None => self.data(number, start, length),
+                        Fault::ShortAnswers => self.data(number, start, length.min(30_000)),
+                        Fault::EmptyAnswer => self.data(number, start, 0),
+                        Fault::BadAnswer => status(number, 4),
+                        Fault::AnswerNobodyAskedFor => self.data(number + 1_000, start, length),
+                        Fault::WrongKind => {
+                            let handle = Request::new(protocol::HANDLE).number(number);
+                            handle.text(b"file").into_bytes()
+                        }
+                        Fault::End => return Ok(()),
+                    }
+                }
+            };
+            stream.write_all(&answer)?;
+        }
+    }
+}
+
+impl Source for FakeServer {
+    fn address(&self) -> String {
+        "fake".to_string()
+    }
+
+    fn size(&self) -> io::Result<u64> {
+        Ok(self.content.len() as u64)
+    }
+
+    fn connect(&self, answers: Answers) -> io::Result<Box<dyn Line>> {
+        self.connections.fetch_add(1, Ordering::SeqCst);
+        let (client, stream) = UnixStream::pair()?;
+        let server = self.clone();
+        thread::spawn(move || server.serve(stream));
+        let (input, output) = (Box::new(client.try_clone()?), Box::new(client.try_clone()?));
+        let process = Box::new(client);
+        let connection = Connection::open(input, output, process, "/disk.img", PATIENCE)?;
+        assert_eq!(connection.size(), self.size()?);
+        connection.start(answers);
+        Ok(Box::new(connection))
+    }
+}
+
+#[test]
+fn image_is_right_after_every_kind_of_fault() {
+    for (name, fault, faults, connections) in [
+        ("none", Fault::None, 0, 1),
+        ("short", Fault::ShortAnswers, u32::MAX, 1),
+        ("empty", Fault::EmptyAnswer, 1, 1),
+        ("bad", Fault::BadAnswer, 1, 1),
+        ("unknown", Fault::AnswerNobodyAskedFor, 1, 2),
+        ("kind", Fault::WrongKind, 1, 2),
+        ("end", Fault::End, 1, 2),
+    ] {
+        let folder = TestFolder::new(name);
+        let server = FakeServer::new(fault, faults);
+        let engine = folder.engine(server.clone());
+
+        let bytes = engine.read(IMAGE, 0, u64::MAX).unwrap();
+
+        assert!(bytes == server.content, "{name}");
+        let connected = server.connections.load(Ordering::SeqCst);
+        assert_eq!(connected, connections, "{name}");
+    }
+}
+
+#[test]
+fn every_block_is_asked_for_once() {
+    let folder = TestFolder::new("once");
+    let server = FakeServer::new(Fault::None, 0);
+    let engine = folder.engine(server.clone());
+
+    engine.read(IMAGE, 0, u64::MAX).unwrap();
+
+    assert_eq!(server.reads.load(Ordering::SeqCst), 4);
+}
+
+struct SshServer {
+    folder: TestFolder,
+    port: u16,
+    process: Child,
+}
+
+impl SshServer {
+    fn start(name: &str) -> Self {
+        let folder = TestFolder::new(name);
+        let path = folder.0.display();
+        for key in ["host", "user"] {
+            let mut command = Command::new("ssh-keygen");
+            command.args(["-q", "-t", "ed25519", "-N", "", "-f"]);
+            let made = command.arg(folder.0.join(key)).status().unwrap();
+            assert!(made.success());
+        }
+        let free = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = free.local_addr().unwrap().port();
+        drop(free);
+        let server = format!(
+            "ListenAddress 127.0.0.1\nPort {port}\nHostKey {path}/host\n\
+             AuthorizedKeysFile {path}/user.pub\nPidFile none\nStrictModes no\n\
+             UsePAM no\nSubsystem sftp internal-sftp\n"
+        );
+        fs::write(folder.0.join("server"), server).unwrap();
+        let key = fs::read_to_string(folder.0.join("host.pub")).unwrap();
+        let known = format!("[127.0.0.1]:{port} {key}");
+        fs::write(folder.0.join("known"), known).unwrap();
+        let client = format!(
+            "IdentityFile {path}/user\nIdentitiesOnly yes\nIdentityAgent none\n\
+             UserKnownHostsFile {path}/known\n"
+        );
+        fs::write(folder.0.join("client"), client).unwrap();
+        let programs = ["/usr/sbin/sshd", "/usr/bin/sshd"];
+        let program = programs.iter().find(|path| Path::new(path).exists());
+        let process = Command::new(program.expect("sshd is installed"))
+            .args(["-D", "-e", "-f"])
+            .arg(folder.0.join("server"))
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let started = Instant::now();
+        while TcpStream::connect(("127.0.0.1", port)).is_err() {
+            assert!(started.elapsed() < PATIENCE, "sshd does not start");
+            thread::sleep(Duration::from_millis(20));
+        }
+        Self {
+            folder,
+            port,
+            process,
+        }
+    }
+
+    fn source(&self, file: &str) -> Sftp {
+        let user = Command::new("id").arg("-un").output().unwrap().stdout;
+        let user = String::from_utf8(user).unwrap();
+        let (user, port, path) = (user.trim(), self.port, self.folder.0.display());
+        let address = format!("sftp://{user}@127.0.0.1:{port}{path}/{file}");
+        let mut source = Sftp::new(&address).unwrap();
+        assert_eq!(source.address(), address);
+        let config = self.folder.0.join("client").display().to_string();
+        source.program = vec!["ssh".to_string(), "-F".to_string(), config];
+        source
+    }
+}
+
+impl Drop for SshServer {
+    fn drop(&mut self) {
+        let _ = self.process.kill();
+        let _ = self.process.wait();
+    }
+}
+
+#[test]
+fn image_is_read_from_a_real_ssh_server() {
+    let server = SshServer::start("real");
+    let expected = content(40 * BLOCK_SIZE + 7);
+    fs::write(server.folder.0.join("disk C.img"), &expected).unwrap();
+    let source = server.source("disk%20C.img");
+    assert_eq!(source.file_name(), "disk C.img");
+
+    let first = server.folder.engine(source);
+    let bytes = first.read(IMAGE, 0, u64::MAX).unwrap();
+    first.stop();
+    drop(first);
+    let again = server.folder.engine(server.source("disk%20C.img"));
+    let saved = again.images().next().unwrap().blocks_at_start;
+
+    assert!(bytes == expected);
+    assert_eq!(saved, 41);
+}
+
+#[test]
+fn one_ssh_process_is_enough_and_ends_with_the_engine() {
+    let server = SshServer::start("process");
+    fs::write(server.folder.0.join("disk.img"), content(100)).unwrap();
+    let list = server.folder.0.join("processes");
+    let mut source = server.source("disk.img");
+    let note = format!("echo $$ >> '{}'; exec \"$0\" \"$@\"", list.display());
+    let shell = ["sh".to_string(), "-c".to_string(), note];
+    source.program.splice(0..0, shell);
+
+    let engine = server.folder.engine(source);
+    engine.read(IMAGE, 0, 100).unwrap();
+    let processes = fs::read_to_string(list).unwrap();
+    let process = Path::new("/proc").join(processes.trim());
+    let was_running = process.exists();
+    drop(engine);
+
+    assert_eq!(processes.lines().count(), 1);
+    assert!(was_running);
+    assert!(!process.exists());
+}
+
+#[test]
+fn missing_file_and_missing_program_are_explained() {
+    let server = SshServer::start("missing");
+    let mut source = server.source("nothing.img");
+
+    let missing_file = source.size().unwrap_err();
+    source.program = vec!["/nowhere/ssh".to_string()];
+    let missing_program = source.size().unwrap_err();
+
+    assert_eq!(missing_file.kind(), ErrorKind::NotFound);
+    assert!(missing_program.to_string().starts_with("/nowhere/ssh: "));
+}

@@ -285,6 +285,7 @@ dependencies = [
  "samtis-core",
  "samtis-engine",
  "samtis-mount",
+ "samtis-sftp",
  "signal-hook",
 ]
 
@@ -305,6 +306,14 @@ name = "samtis-mount"
 version = "0.1.0"
 dependencies = [
  "fuser",
+ "samtis-core",
+ "samtis-engine",
+]
+
+[[package]]
+name = "samtis-sftp"
+version = "0.1.0"
+dependencies = [
  "samtis-core",
  "samtis-engine",
 ]

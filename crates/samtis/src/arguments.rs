@@ -23,7 +23,7 @@ pub(crate) enum Command {
         #[arg(
             required = true,
             value_name = "ADDRESS",
-            help = "file:///path/disk.img"
+            help = "sftp://server/path/disk.img or file:///path/disk.img"
         )]
         addresses: Vec<String>,
     },
