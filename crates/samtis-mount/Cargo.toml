@@ -1,0 +1,11 @@
+[package]
+name = "samtis-mount"
+description = "Shows SAMTIS images as read-only files"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+fuser = "0.23.0"
+samtis-core = { path = "../samtis-core" }
+samtis-engine = { path = "../samtis-engine" }
