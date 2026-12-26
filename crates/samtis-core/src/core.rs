@@ -52,6 +52,7 @@ pub struct Core {
     pending_reads: BTreeMap<ReadId, PendingRead>,
     background: Option<Background>,
     read_time_limit: Option<Duration>,
+    is_stopping: bool,
 }
 
 impl Core {
@@ -74,12 +75,19 @@ impl Core {
             pending_reads: BTreeMap::new(),
             background: None,
             read_time_limit: Some(READ_TIME_LIMIT),
+            is_stopping: false,
         }
     }
 
     pub fn wait_for_lost_lines(mut self) -> Self {
         self.read_time_limit = None;
         self
+    }
+
+    pub fn has_stopped(&self) -> bool {
+        self.is_stopping
+            && self.pending_blocks.is_empty()
+            && self.images.iter().all(|image| image.saver.is_idle())
     }
 
     pub fn handle(&mut self, now: Duration, input: Input) -> Step {
@@ -124,6 +132,7 @@ impl Core {
             }
             Input::ImageFailed(image) => self.image_failed(now, image, &mut step),
             Input::LineReady(image) => self.line_ready(now, image, &mut step),
+            Input::Stop => self.stop(now, &mut step),
             Input::Woke => {
                 self.fail_hopeless_reads(now, &mut step);
                 for (position, image) in self.images.iter_mut().enumerate() {
@@ -319,7 +328,7 @@ impl Core {
         state.disk_has_failed = true;
         state.lost_line = None;
         state.silence = Silence::default();
-        let not_saved = state.saver.stop();
+        let not_saved = state.saver.give_up();
         let mut blocks = not_saved.len() as u64;
         for block in not_saved {
             state.here.remove(block);
@@ -340,6 +349,19 @@ impl Core {
         let is_of_image = |_: &ReadId, read: &mut PendingRead| read.image == image;
         let failed_reads = self.pending_reads.extract_if(.., is_of_image).collect();
         self.fail_reads(now, failed_reads, step);
+    }
+
+    fn stop(&mut self, now: Duration, step: &mut Step) {
+        step.report(now, EventKind::Stopping);
+        self.is_stopping = true;
+        for position in 0..self.images.len() {
+            let image = &mut self.images[position];
+            image.has_failed = true;
+            image.lost_line = None;
+            image.saver.save_at_once(now, step);
+            self.drop_blocks_on_the_way(ImageId(position));
+        }
+        self.fail_hopeless_reads(now, step);
     }
 
     fn drop_blocks_on_the_way(&mut self, image: ImageId) -> u64 {

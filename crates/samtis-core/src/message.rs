@@ -32,6 +32,7 @@ pub enum Input {
     ConnectFailed(ImageId),
     ImageFailed(ImageId),
     DiskFailed(ImageId),
+    Stop,
     Woke,
 }
 
@@ -114,6 +115,7 @@ pub enum EventKind {
         image: ImageId,
         pause: Duration,
     },
+    Stopping,
     LateBlockIgnored(Block),
     LateLineMessageIgnored(ImageId),
     LateDiskMessageIgnored(ImageId),

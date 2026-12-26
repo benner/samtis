@@ -249,6 +249,32 @@ fn seeds_reach_failing_disks_at_every_moment() {
 }
 
 #[test]
+fn seeds_reach_stops_at_every_moment() {
+    let mut reached = [0; 5];
+    for run in RUNS.iter() {
+        let mut stopped_at = None;
+        for event in &run.events {
+            let is_stopping = stopped_at.is_some();
+            match event.kind {
+                EventKind::Stopping => {
+                    stopped_at = Some(event.at);
+                    reached[0] += 1;
+                }
+                EventKind::ReadFailed { .. } => {
+                    reached[1] += u64::from(stopped_at == Some(event.at));
+                }
+                EventKind::BlockWritten(_) => reached[2] += u64::from(is_stopping),
+                EventKind::SaveFinished { .. } => reached[3] += u64::from(is_stopping),
+                EventKind::ReadAnswered { .. } => reached[4] += u64::from(is_stopping),
+                _ => {}
+            }
+        }
+    }
+
+    assert!(reached.iter().all(|&count| count > 20), "{reached:?}");
+}
+
+#[test]
 fn seeds_reach_bad_answers_at_every_moment() {
     let mut reached = [0; 6];
     for run in RUNS.iter() {
@@ -579,6 +605,7 @@ fn run_follows_the_given_conditions() {
         lost_answers: Vec::new(),
         failures: Vec::new(),
         disk_failures: Vec::new(),
+        stop: None,
         bad_blocks: Vec::new(),
     };
 
@@ -820,6 +847,7 @@ fn one_image(reads: &[(u64, u64, u64)], crash: Option<(u64, Crash)>) -> Conditio
         lost_answers: Vec::new(),
         failures: Vec::new(),
         disk_failures: Vec::new(),
+        stop: None,
         bad_blocks: Vec::new(),
     }
 }

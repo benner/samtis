@@ -43,6 +43,7 @@ enum Happening {
     Cut(Cut),
     Failure(ImageId),
     DiskFailure(ImageId),
+    Stop,
     DelayChange(DelayChange),
 }
 
@@ -102,6 +103,7 @@ struct World {
     in_background: bool,
     bad_answers: BTreeMap<Block, u32>,
     lost_answers: BTreeSet<Block>,
+    is_stopping: bool,
     report: Report,
 }
 
@@ -145,6 +147,7 @@ impl World {
                 .map(|bad| (bad.block, bad.bad_answers))
                 .collect(),
             lost_answers: conditions.lost_answers.iter().copied().collect(),
+            is_stopping: false,
             report: Report::default(),
         };
         for (read, planned) in (0..).zip(&conditions.reads) {
@@ -167,6 +170,9 @@ impl World {
         }
         for &(at, image) in &conditions.disk_failures {
             world.schedule_happening(at, Happening::DiskFailure(image));
+        }
+        if let Some(at) = conditions.stop {
+            world.schedule_happening(at, Happening::Stop);
         }
         for &change in &conditions.delay_changes {
             world.schedule_happening(change.at, Happening::DelayChange(change));
@@ -276,6 +282,13 @@ impl World {
                 self.servers[image.0].connection = Connection::Ready;
                 self.checker.line_ready(image);
             }
+            Input::Stop => {
+                self.is_stopping = true;
+                for position in 0..self.servers.len() {
+                    self.servers[position].connection = Connection::Failed;
+                    self.checker.image_failed(self.now, ImageId(position))?;
+                }
+            }
             Input::StartBackground | Input::Woke => {}
         }
         Ok(())
@@ -355,6 +368,7 @@ impl World {
                     | Happening::Cut(_)
                     | Happening::Failure(_)
                     | Happening::DiskFailure(_)
+                    | Happening::Stop
                     | Happening::DelayChange(_)
                     | Happening::Input(Input::ReadArrived { .. })
             )
@@ -379,10 +393,12 @@ impl World {
         if self.in_background {
             self.schedule(self.now, Input::StartBackground);
         }
+        let had_stopped = mem::take(&mut self.is_stopping);
         for position in 0..self.servers.len() {
             let server = &mut self.servers[position];
             let had_failed_disk = mem::take(&mut self.images[position].disk.has_failed);
-            if server.connection == Connection::Failed && !had_failed_disk {
+            let is_healthy = had_failed_disk || had_stopped;
+            if server.connection == Connection::Failed && !is_healthy {
                 server.connection = Connection::Ready;
                 self.schedule_happening(self.now, Happening::Failure(ImageId(position)));
                 continue;
@@ -500,6 +516,12 @@ impl World {
                 Some(Happening::DiskFailure(image)) => {
                     self.lose_answers(image);
                     self.give(Input::DiskFailed(image), program)?;
+                }
+                Some(Happening::Stop) => {
+                    for position in 0..self.servers.len() {
+                        self.lose_answers(ImageId(position));
+                    }
+                    self.give(Input::Stop, program)?;
                 }
                 Some(Happening::DelayChange(change)) => {
                     self.servers[change.image.0].delay = change.delay;

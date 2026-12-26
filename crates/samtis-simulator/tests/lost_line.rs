@@ -38,6 +38,7 @@ fn conditions(cuts: &[(u64, u64)]) -> Conditions {
         lost_answers: Vec::new(),
         failures: Vec::new(),
         disk_failures: Vec::new(),
+        stop: None,
         bad_blocks: Vec::new(),
     }
 }
