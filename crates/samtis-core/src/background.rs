@@ -126,6 +126,10 @@ impl Background {
         );
     }
 
+    pub(crate) fn ignore_time_until(&mut self, now: Duration) {
+        self.measured_until = now;
+    }
+
     pub(crate) fn make_room(&mut self, blocks: u64) {
         self.blocks_not_written -= blocks;
     }

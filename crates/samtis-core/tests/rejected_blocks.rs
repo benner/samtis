@@ -171,3 +171,31 @@ fn block_is_not_requested_when_the_line_is_lost_at_the_moment_of_the_retry() {
     assert_eq!(without_timers(&lost), []);
     assert_eq!(without_timers(&ready), [Action::Fetch(numbered(7))]);
 }
+
+#[test]
+fn time_of_a_bad_answer_does_not_count_for_the_speed() {
+    let mut core = Core::new(&[IMAGE_SIZE]);
+    core.handle(at(0), Input::StartBackground);
+    core.handle(at(3_000), Input::BlockRejected(numbered(0)));
+
+    let fetched = core.handle(at(3_500), Input::BlockFetched(numbered(1)));
+
+    let average_bytes_per_second = 2 * BLOCK_SIZE;
+    assert!(kinds(&fetched).contains(&EventKind::SpeedMeasured {
+        average_bytes_per_second
+    }));
+}
+
+#[test]
+fn bad_answer_shows_the_round_trip_too() {
+    let mut core = Core::new(&[IMAGE_SIZE]);
+    core.handle(at(0), Input::StartBackground);
+
+    let rejected = core.handle(at(300), Input::BlockRejected(numbered(0)));
+    let fetched = core.handle(at(400), Input::BlockFetched(numbered(1)));
+
+    let is_round_trip = |kind: &EventKind| matches!(kind, EventKind::RoundTripMeasured { .. });
+    let shortest = at(300);
+    assert!(kinds(&rejected).contains(&EventKind::RoundTripMeasured { shortest }));
+    assert!(!kinds(&fetched).iter().any(is_round_trip));
+}

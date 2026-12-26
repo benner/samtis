@@ -1,7 +1,9 @@
 use std::collections::BTreeSet;
 use std::time::Duration;
 
-use samtis_core::{Action, BLOCK_SIZE, Block, Core, EventKind, ImageId, Input, ReadId, Step};
+use samtis_core::{
+    Action, BLOCK_SIZE, Block, Core, Event, EventKind, ImageId, Input, ReadId, Step,
+};
 use samtis_simulator::{BadBlock, Conditions, PlannedRead, Problem, Program, Report, run_in};
 
 const IMAGE: ImageId = ImageId(0);
@@ -154,4 +156,39 @@ fn rejected_block_that_was_never_reported_is_found() {
     });
 
     assert_eq!(problem, Problem::FetchNotReported(BAD));
+}
+
+#[test]
+fn many_bad_blocks_do_not_slow_down_the_background() {
+    let bad_blocks = (500..1_500).filter(|number| number % 10 != 0);
+    let bad_blocks = bad_blocks.map(|number| BadBlock {
+        block: Block {
+            image: IMAGE,
+            number,
+        },
+        bad_answers: u32::MAX,
+    });
+    let conditions = Conditions {
+        image_sizes: vec![2_000 * BLOCK_SIZE],
+        delay: Duration::from_millis(600),
+        bytes_per_second: 10_000_000,
+        bad_blocks: bad_blocks.collect(),
+        ..conditions(0, true, &[])
+    };
+    let report = run_in(&conditions, 1, &mut Core::new(&[])).unwrap();
+
+    let is_fetched = |event: &&Event| matches!(event.kind, EventKind::BlockFetched(_));
+    let last = report.events.iter().rfind(is_fetched).unwrap().at;
+    assert!(last < Duration::from_secs(40), "{last:?}");
+}
+
+#[test]
+fn round_trip_of_an_unreadable_block_may_be_measured_again_every_thirty_seconds() {
+    let conditions = conditions(u32::MAX, true, &[40_000, 60_000, 72_000, 85_000]);
+    let report = run_in(&conditions, 1, &mut Core::new(&[])).unwrap();
+
+    let is_late = |event: &&Event| event.at > Duration::from_secs(50);
+    let is_round_trip = |event: &&Event| matches!(event.kind, EventKind::RoundTripMeasured { .. });
+    let measured = report.events.iter().filter(is_late).filter(is_round_trip);
+    assert_eq!(measured.count(), 2);
 }

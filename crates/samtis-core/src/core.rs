@@ -448,14 +448,14 @@ impl Core {
             .remove(&block)
             .expect("a rejected block was requested");
         assert_eq!(pending_block.stage, Stage::Fetching, "{block:?}");
-        if let Some(background) = &mut self.background
-            && pending_block.in_background
-        {
-            background.make_room(1);
-        }
         image.silence.block_arrived(now);
         let (attempt, verdict) = image.rejections.add(now, block.number);
         step.report(now, EventKind::BlockRejected { block, attempt });
+        if let Some(background) = &mut self.background {
+            background.make_room(u64::from(pending_block.in_background));
+            background.ignore_time_until(now);
+            background.round_trip_finished(now, pending_block.requested, step);
+        }
         if let Verdict::RetryAt(retry_at) = verdict {
             step.actions.push(Action::WakeAt(retry_at));
         }
