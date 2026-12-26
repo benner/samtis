@@ -271,8 +271,12 @@ fn two_images_do_not_mix() {
     let sources = vec![local("C.img", &paths[0]), local("D.img", &paths[1])];
     let (engine, _events) = folder.start(sources);
 
-    assert_eq!(engine.size(ImageId(0)), 300_000);
-    assert_eq!(engine.size(ImageId(1)), 200_000);
+    let images: Vec<_> = engine.images().collect();
+    let expected = [
+        (ImageId(0), "C.img", 300_000),
+        (ImageId(1), "D.img", 200_000),
+    ];
+    assert_eq!(images, expected);
     assert!(engine.read(ImageId(1), 0, 1_000_000).unwrap() == second);
     assert!(engine.read(ImageId(0), 0, 1_000_000).unwrap() == first);
 }

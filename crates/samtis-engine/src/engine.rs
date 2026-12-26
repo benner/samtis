@@ -32,6 +32,7 @@ impl Display for StartError {
 impl Error for StartError {}
 
 struct SharedImage {
+    name: String,
     data: Arc<DataFile>,
     size: u64,
 }
@@ -89,7 +90,7 @@ impl Engine {
                 }
             });
             workers.extend([writing, saving]);
-            images.push(SharedImage { data, size });
+            images.push(SharedImage { name, data, size });
             states.push(ImageState {
                 source,
                 size,
@@ -123,12 +124,13 @@ impl Engine {
         let _ = self.messages.send(Message::StartBackground);
     }
 
-    pub fn size(&self, image: ImageId) -> u64 {
-        self.images[image.0].size
+    pub fn images(&self) -> impl Iterator<Item = (ImageId, &str, u64)> {
+        let images = self.images.iter().enumerate();
+        images.map(|(position, image)| (ImageId(position), image.name.as_str(), image.size))
     }
 
     pub fn read(&self, image: ImageId, offset: u64, length: u64) -> io::Result<Vec<u8>> {
-        let SharedImage { data, size } = &self.images[image.0];
+        let SharedImage { data, size, .. } = &self.images[image.0];
         let length = length.min(size.saturating_sub(offset));
         let (reply, answer) = channel();
         let _ = self.messages.send(Message::Read {
