@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use samtis_core::{
-    Action, BLOCK_ATTEMPTS, BLOCK_SIZE, Block, Event, EventKind, ImageId, Input,
+    ANSWER_TIME_LIMIT, Action, BLOCK_ATTEMPTS, BLOCK_SIZE, Block, Event, EventKind, ImageId, Input,
     LONGEST_CONNECT_PAUSE, ROUND_TRIP_INTERVAL, SILENCE_LIMIT,
 };
 
@@ -48,6 +48,7 @@ pub(crate) struct Telemetry {
     lost_lines: BTreeMap<ImageId, LostLine>,
     failed_images: BTreeSet<ImageId>,
     silent_since: BTreeMap<ImageId, Duration>,
+    newest_answered: BTreeMap<ImageId, Duration>,
     attempts_without_a_block: BTreeMap<ImageId, (Duration, u32)>,
     requested: BTreeMap<Block, Duration>,
     not_written: BTreeSet<Block>,
@@ -96,13 +97,13 @@ impl Telemetry {
                 Some(EventKind::LateBlockIgnored(block))
             }
             Input::BlockFetched(block) => {
-                self.round_trip = now - self.requested.remove(&block).unwrap_or(now);
+                self.answered(now, block);
                 self.attempts_without_a_block.remove(&block.image);
                 self.answer_arrived(now, block.image);
                 Some(EventKind::BlockFetched(block))
             }
             Input::BlockRejected(block) => {
-                self.round_trip = now - self.requested.remove(&block).unwrap_or(now);
+                self.answered(now, block);
                 self.not_written.remove(&block);
                 self.background_block_gone(block);
                 self.answer_arrived(now, block.image);
@@ -179,6 +180,26 @@ impl Telemetry {
         }
     }
 
+    fn answered(&mut self, now: Duration, block: Block) {
+        let requested = self.requested.remove(&block).unwrap_or(now);
+        self.round_trip = now - requested;
+        let newest = self.newest_answered.entry(block.image).or_default();
+        *newest = requested.max(*newest);
+    }
+
+    fn lost_answer(&self, now: Duration, image: ImageId, limit: Duration) -> Option<EventKind> {
+        let of_image = self
+            .requested
+            .iter()
+            .filter(|(block, _)| block.image == image);
+        let (&block, &requested) =
+            of_image.min_by_key(|(block, requested)| (**requested, **block))?;
+        let is_overtaken = requested < self.newest_answered.get(&image).copied()?;
+        let waited = now - requested;
+        let is_lost = is_overtaken && waited >= limit;
+        is_lost.then_some(EventKind::AnswerLost { block, waited })
+    }
+
     fn answer_arrived(&mut self, now: Duration, image: ImageId) {
         if self.is_on_the_way(image) {
             self.silent_since.insert(image, now);
@@ -210,6 +231,7 @@ impl Telemetry {
 
     fn drop_blocks_on_the_way(&mut self, image: ImageId) -> u64 {
         self.silent_since.remove(&image);
+        self.newest_answered.remove(&image);
         let is_lost = |block: &Block, _: &mut Duration| block.image == image;
         let mut blocks = 0;
         let lost: Vec<Block> = self
@@ -290,13 +312,14 @@ impl Telemetry {
             Action::Disconnect(image) => {
                 let since = self.silent_since.remove(image).unwrap_or(now);
                 let silent_for = now - since;
-                if silent_for < SILENCE_LIMIT {
-                    return Err(Problem::DisconnectedTooEarly(*image));
-                }
-                self.expected.push(EventKind::LineSilent {
+                let is_silent = silent_for >= SILENCE_LIMIT;
+                let silent = is_silent.then_some(EventKind::LineSilent {
                     image: *image,
                     silent_for,
                 });
+                let problem = silent.or_else(|| self.lost_answer(now, *image, ANSWER_TIME_LIMIT));
+                let problem = problem.ok_or(Problem::DisconnectedTooEarly(*image))?;
+                self.expected.push(problem);
             }
             Action::Write(_) | Action::Answer(_) | Action::Fail(_) | Action::WakeAt(_) => {}
         }
@@ -320,6 +343,7 @@ impl Telemetry {
             | EventKind::BlockUnreadable(_)
             | EventKind::ImageFailed { .. }
             | EventKind::LineSilent { .. }
+            | EventKind::AnswerLost { .. }
             | EventKind::ConnectStarted { .. }
             | EventKind::ConnectFailed { .. }
             | EventKind::LineRestored { .. }
@@ -396,6 +420,13 @@ impl Telemetry {
             .find(|(_, since)| is_overdue(**since))
         {
             return Err(Problem::SilentTooLong(*image));
+        }
+        for image in self.newest_answered.keys() {
+            let limit = ANSWER_TIME_LIMIT + 2 * SILENCE_LIMIT;
+            if let Some(EventKind::AnswerLost { block, .. }) = self.lost_answer(now, *image, limit)
+            {
+                return Err(Problem::AnswerMissedTooLong(block));
+            }
         }
         if let Some(expected) = self.expected.first() {
             return Err(Problem::EventMissing(*expected));

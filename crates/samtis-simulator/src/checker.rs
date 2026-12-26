@@ -23,6 +23,7 @@ pub enum Problem {
     UnexpectedConnect(ImageId),
     DisconnectedTooEarly(ImageId),
     SilentTooLong(ImageId),
+    AnswerMissedTooLong(Block),
     NeverConnected(ImageId),
     WrittenWithoutFetch(Block),
     BackgroundDuringRead(Block),

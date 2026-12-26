@@ -35,6 +35,7 @@ fn conditions(cuts: &[(u64, u64)]) -> Conditions {
         reads: Vec::new(),
         crashes: Vec::new(),
         cuts: cuts.collect(),
+        lost_answers: Vec::new(),
         failures: Vec::new(),
         bad_blocks: Vec::new(),
     }
@@ -581,4 +582,53 @@ fn every_message_about_the_line_can_arrive_after_the_image_failed() {
     ] {
         assert_eq!(late_messages(&conditions), [late]);
     }
+}
+
+fn lost_answer_among_other_reads() -> Conditions {
+    let others = (1..=60).map(|number| read(number * 1_000, DISK_C, number));
+    Conditions {
+        in_background: false,
+        reads: [read(0, DISK_C, 90)].into_iter().chain(others).collect(),
+        lost_answers: vec![Block {
+            image: DISK_C,
+            number: 90,
+        }],
+        ..conditions(&[])
+    }
+}
+
+#[test]
+fn read_whose_answer_got_lost_is_answered_by_a_new_line() {
+    let conditions = lost_answer_among_other_reads();
+    let report = run_in(&conditions, 1, &mut Core::new(&[])).unwrap();
+
+    let is_failed = |kind: &EventKind| matches!(kind, EventKind::ReadFailed { .. });
+    let waited = kinds(&report).find_map(|kind| match kind {
+        EventKind::ReadAnswered {
+            read: ReadId(0),
+            waited,
+            ..
+        } => Some(waited.line),
+        _ => None,
+    });
+    let waited = waited.unwrap();
+    assert!(!kinds(&report).any(|kind| is_failed(&kind)));
+    assert!(waited > Duration::from_secs(30), "{waited:?}");
+    assert!(waited < Duration::from_secs(33), "{waited:?}");
+}
+
+#[test]
+fn lost_answer_that_nobody_notices_is_found() {
+    let core = Core::new(&[]);
+    let damage = |_, step: &mut Step| {
+        step.actions
+            .retain(|action| !matches!(action, Action::Disconnect(_)));
+        step.events
+            .retain(|event| !matches!(event.kind, EventKind::AnswerLost { .. }));
+    };
+    let conditions = lost_answer_among_other_reads();
+    let failure = run_in(&conditions, 1, &mut Damaged { core, damage }).unwrap_err();
+
+    let lost = conditions.lost_answers[0];
+    assert_eq!(failure.problem, Problem::AnswerMissedTooLong(lost));
 }

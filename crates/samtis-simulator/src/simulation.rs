@@ -99,6 +99,7 @@ struct World {
     longest_extra_delay: Duration,
     in_background: bool,
     bad_answers: BTreeMap<Block, u32>,
+    lost_answers: BTreeSet<Block>,
     report: Report,
 }
 
@@ -141,6 +142,7 @@ impl World {
                 .iter()
                 .map(|bad| (bad.block, bad.bad_answers))
                 .collect(),
+            lost_answers: conditions.lost_answers.iter().copied().collect(),
             report: Report::default(),
         };
         for (read, planned) in (0..).zip(&conditions.reads) {
@@ -173,7 +175,8 @@ impl World {
     }
 
     fn deliver(&mut self, block: Block) {
-        if self.servers[block.image.0].connection == Connection::Silent {
+        let is_silent = self.servers[block.image.0].connection == Connection::Silent;
+        if is_silent || self.lost_answers.remove(&block) {
             return;
         }
         let length = self.images[block.image.0].length_of(block);
