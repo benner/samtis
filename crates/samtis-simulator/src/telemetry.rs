@@ -101,7 +101,7 @@ impl Telemetry {
                 Some(EventKind::BlockFetched(block))
             }
             Input::BlockRejected(block) => {
-                self.requested.remove(&block);
+                self.round_trip = now - self.requested.remove(&block).unwrap_or(now);
                 self.not_written.remove(&block);
                 self.background_block_gone(block);
                 self.answer_arrived(now, block.image);
