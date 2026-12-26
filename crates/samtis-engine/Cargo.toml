@@ -1,0 +1,10 @@
+[package]
+name = "samtis-engine"
+description = "Runs the SAMTIS core with real sources, disks and time"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+samtis-core = { path = "../samtis-core" }
+samtis-store = { path = "../samtis-store" }

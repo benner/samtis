@@ -1,0 +1,35 @@
+use std::io;
+use std::sync::mpsc::Sender;
+
+use samtis_core::{Block, ImageId};
+
+use crate::source::Line;
+
+pub(crate) enum Message {
+    Read {
+        image: ImageId,
+        offset: u64,
+        length: u64,
+        reply: Sender<bool>,
+    },
+    StartBackground,
+    Answer {
+        block: Block,
+        line: u64,
+        bytes: io::Result<Vec<u8>>,
+    },
+    LineLost {
+        image: ImageId,
+        line: u64,
+    },
+    Connected {
+        image: ImageId,
+        line: u64,
+        result: io::Result<Box<dyn Line>>,
+    },
+    Written(Block),
+    Synced(ImageId),
+    AddedToMap(ImageId),
+    DiskFailed(io::Error),
+    Stop,
+}

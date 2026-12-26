@@ -1,0 +1,64 @@
+use std::fs::{self, File};
+use std::io::{self, Seek, SeekFrom};
+use std::os::unix::fs::FileExt;
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{Sender, channel};
+use std::thread;
+
+use samtis_core::BLOCK_SIZE;
+
+use crate::source::{Answers, Line, Source};
+
+pub struct LocalFile {
+    path: PathBuf,
+}
+
+impl LocalFile {
+    pub fn new(path: &Path) -> io::Result<Self> {
+        let path = fs::canonicalize(path)?;
+        Ok(Self { path })
+    }
+}
+
+impl Source for LocalFile {
+    fn address(&self) -> String {
+        format!("file://{}", self.path.display())
+    }
+
+    fn size(&self) -> io::Result<u64> {
+        if self.path.is_dir() {
+            return Err(io::ErrorKind::IsADirectory.into());
+        }
+        File::open(&self.path)?.seek(SeekFrom::End(0))
+    }
+
+    fn connect(&self, answers: Answers) -> io::Result<Box<dyn Line>> {
+        let file = File::open(&self.path)?;
+        let size = self.size()?;
+        let (requests, waiting) = channel();
+        thread::spawn(move || {
+            for number in waiting {
+                answers.answer(number, read_block(&file, size, number));
+            }
+        });
+        Ok(Box::new(LocalLine { requests }))
+    }
+}
+
+struct LocalLine {
+    requests: Sender<u64>,
+}
+
+impl Line for LocalLine {
+    fn request(&mut self, block: u64) {
+        let _ = self.requests.send(block);
+    }
+}
+
+fn read_block(file: &File, size: u64, number: u64) -> io::Result<Vec<u8>> {
+    let start = number * BLOCK_SIZE;
+    let length = size.saturating_sub(start).min(BLOCK_SIZE);
+    let mut bytes = vec![0; length as usize];
+    file.read_exact_at(&mut bytes, start)?;
+    Ok(bytes)
+}
