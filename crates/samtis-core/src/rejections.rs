@@ -42,6 +42,12 @@ impl Rejections {
         (attempts, Verdict::RetryAt(retry_at))
     }
 
+    pub(crate) fn start_again(&mut self, number: u64) {
+        self.blocks
+            .entry(number)
+            .and_modify(|rejection| rejection.attempts = 0);
+    }
+
     pub(crate) fn forget(&mut self, number: u64) {
         self.blocks.remove(&number);
     }

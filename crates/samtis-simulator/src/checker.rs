@@ -148,6 +148,13 @@ impl Checker {
         };
         let shares = state.blocks().filter(is_shared);
         self.shares_expected = shares.map(|block| (block, read)).collect();
+        let is_new = |block: &Block| !self.is_wanted(*block);
+        let new_blocks: Vec<Block> = state.blocks().filter(is_new).collect();
+        for block in new_blocks {
+            self.bad_answers
+                .entry(block)
+                .and_modify(|bad_answers| *bad_answers = 0);
+        }
         self.reads.insert(read, state);
     }
 

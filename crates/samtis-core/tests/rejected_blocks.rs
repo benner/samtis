@@ -69,6 +69,51 @@ fn block_is_tried_three_times_before_its_read_fails() {
     );
 }
 
+fn attempt(core: &mut Core, now: Duration) -> u32 {
+    let step = core.handle(now, Input::BlockRejected(numbered(0)));
+    let attempts = kinds(&step).into_iter().filter_map(|kind| match kind {
+        EventKind::BlockRejected { attempt, .. } => Some(attempt),
+        _ => None,
+    });
+    attempts.sum()
+}
+
+#[test]
+fn read_does_not_pay_for_bad_answers_before_it() {
+    let mut core = Core::new(&[IMAGE_SIZE]);
+    core.handle(at(0), Input::StartBackground);
+
+    let in_background = [attempt(&mut core, at(100)), attempt(&mut core, at(200))];
+    core.handle(at(300), read(1, 0, 1));
+    core.handle(at(1_200), Input::Woke);
+    let for_the_read = [attempt(&mut core, at(1_300)), attempt(&mut core, at(1_400))];
+
+    assert_eq!(in_background, [1, 2]);
+    assert_eq!(for_the_read, [1, 2]);
+}
+
+#[test]
+fn read_that_joins_the_background_gets_three_tries() {
+    let mut core = Core::new(&[IMAGE_SIZE]);
+    core.handle(at(0), Input::StartBackground);
+    let in_background = attempt(&mut core, at(100));
+
+    core.handle(at(150), read(1, 0, 1));
+
+    assert_eq!([in_background, attempt(&mut core, at(200))], [1, 1]);
+}
+
+#[test]
+fn many_reads_of_a_bad_block_do_not_keep_it_from_failing() {
+    let mut core = Core::new(&[IMAGE_SIZE]);
+    core.handle(at(0), read(1, 0, 1));
+    let first = attempt(&mut core, at(100));
+
+    core.handle(at(150), read(2, 0, 1));
+
+    assert_eq!([first, attempt(&mut core, at(200))], [1, 2]);
+}
+
 #[test]
 fn new_read_tries_an_unreadable_block_again() {
     let mut core = Core::new(&[IMAGE_SIZE]);
