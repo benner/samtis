@@ -305,10 +305,14 @@ impl Core {
     fn line_lost(&mut self, now: Duration, image: ImageId, step: &mut Step) {
         let state = &mut self.images[image.0];
         assert!(state.has_line(), "the line is lost already");
+        let suspect = state.silence.oldest_without_any_answer();
         let blocks = self.drop_blocks_on_the_way(image);
         step.report(now, EventKind::LineLost { image, blocks });
         let state = &mut self.images[image.0];
         state.lost_line = Some(LostLine::new(now, image, &state.trust, step));
+        if let Some(number) = suspect {
+            self.suspect(now, Block { image, number }, step);
+        }
         self.fail_hopeless_reads(now, step);
         let waiting_since: BTreeSet<Duration> = self
             .pending_reads
@@ -318,6 +322,19 @@ impl Core {
             .collect();
         for since in waiting_since {
             self.wake_at_time_limit(since, step);
+        }
+    }
+
+    fn suspect(&mut self, now: Duration, block: Block, step: &mut Step) {
+        if self.pending_blocks.contains_key(&block) {
+            return;
+        }
+        let image = &mut self.images[block.image.0];
+        let (attempt, verdict) = image.rejections.add(now, block.number);
+        step.report(now, EventKind::BlockSuspected { block, attempt });
+        if let Verdict::GiveUp = verdict {
+            image.unreadable.insert(block);
+            step.report(now, EventKind::BlockUnreadable(block));
         }
     }
 

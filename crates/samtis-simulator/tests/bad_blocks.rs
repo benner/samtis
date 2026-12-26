@@ -33,6 +33,7 @@ fn conditions(bad_answers: u32, in_background: bool, reads_at: &[u64]) -> Condit
         crashes: Vec::new(),
         cuts: Vec::new(),
         lost_answers: Vec::new(),
+        stalling_blocks: Vec::new(),
         failures: Vec::new(),
         disk_failures: Vec::new(),
         stop: None,

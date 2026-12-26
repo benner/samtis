@@ -51,6 +51,7 @@ enum Happening {
 enum Connection {
     Ready,
     Silent,
+    Stalled,
     Lost,
     Connecting,
     Failed,
@@ -61,6 +62,12 @@ struct Server {
     connection: Connection,
     away_until: Duration,
     delay: Duration,
+}
+
+impl Server {
+    fn has_line(&self) -> bool {
+        matches!(self.connection, Connection::Ready | Connection::Stalled)
+    }
 }
 
 struct Pipe {
@@ -103,6 +110,7 @@ struct World {
     in_background: bool,
     bad_answers: BTreeMap<Block, u32>,
     lost_answers: BTreeSet<Block>,
+    stalls: BTreeMap<Block, u32>,
     is_stopping: bool,
     report: Report,
 }
@@ -147,6 +155,7 @@ impl World {
                 .map(|bad| (bad.block, bad.bad_answers))
                 .collect(),
             lost_answers: conditions.lost_answers.iter().copied().collect(),
+            stalls: conditions.stalling_blocks.iter().copied().collect(),
             is_stopping: false,
             report: Report::default(),
         };
@@ -186,8 +195,15 @@ impl World {
     }
 
     fn deliver(&mut self, block: Block) {
-        let is_silent = self.servers[block.image.0].connection == Connection::Silent;
-        if is_silent || self.lost_answers.remove(&block) {
+        let server = &mut self.servers[block.image.0];
+        if server.connection != Connection::Ready || self.lost_answers.remove(&block) {
+            return;
+        }
+        if let Some(left) = self.stalls.get_mut(&block)
+            && *left > 0
+        {
+            *left -= 1;
+            server.connection = Connection::Stalled;
             return;
         }
         let length = self.images[block.image.0].length_of(block);
@@ -234,12 +250,12 @@ impl World {
                 self.checker.read_arrived(self.now, image, read, bytes);
             }
             Input::BlockFetched(block) => {
-                if self.servers[block.image.0].connection == Connection::Ready {
+                if self.servers[block.image.0].has_line() {
                     self.checker.block_fetched(self.now, block);
                 }
             }
             Input::BlockRejected(block) => {
-                if self.servers[block.image.0].connection == Connection::Ready {
+                if self.servers[block.image.0].has_line() {
                     let attempt = self.checker.block_rejected(self.now, block)?;
                     self.telemetry.block_rejected(block, attempt);
                 }
@@ -272,6 +288,11 @@ impl World {
             Input::LineLost(image) => {
                 self.servers[image.0].connection = Connection::Lost;
                 self.checker.line_lost(self.now, image)?;
+                if let Some(block) = self.telemetry.take_suspect()
+                    && let Some(attempt) = self.checker.block_suspected(self.now, block)
+                {
+                    self.telemetry.block_suspected(block, attempt);
+                }
             }
             Input::ConnectFailed(image) => self.servers[image.0].connection = Connection::Lost,
             Input::ImageFailed(image) => {
@@ -307,7 +328,9 @@ impl World {
                 });
                 return None;
             }
-            Connection::Ready | Connection::Silent => Input::LineLost(cut.image),
+            Connection::Ready | Connection::Silent | Connection::Stalled => {
+                Input::LineLost(cut.image)
+            }
         };
         self.schedule.retain(|_, happening| match happening {
             Happening::Input(

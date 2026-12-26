@@ -123,6 +123,10 @@ pub enum EventKind {
         block: Block,
         attempt: u32,
     },
+    BlockSuspected {
+        block: Block,
+        attempt: u32,
+    },
     BlockUnreadable(Block),
     UnreadableRetried {
         image: ImageId,

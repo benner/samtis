@@ -53,6 +53,7 @@ pub(crate) struct Telemetry {
     newest_answered: BTreeMap<ImageId, Duration>,
     attempts_without_a_block: BTreeMap<ImageId, (Duration, u32)>,
     requested: BTreeMap<Block, Duration>,
+    suspect: Option<Block>,
     not_written: BTreeSet<Block>,
     in_background: BTreeSet<Block>,
     blocks_not_written: u64,
@@ -210,9 +211,23 @@ impl Telemetry {
         self.expected.push(EventKind::DiskFailed { image, blocks });
     }
 
+    pub(crate) fn take_suspect(&mut self) -> Option<Block> {
+        self.suspect.take()
+    }
+
+    pub(crate) fn block_suspected(&mut self, block: Block, attempt: u32) {
+        self.expected
+            .push(EventKind::BlockSuspected { block, attempt });
+        self.expect_unreadable(block, attempt);
+    }
+
     pub(crate) fn block_rejected(&mut self, block: Block, attempt: u32) {
         self.expected
             .push(EventKind::BlockRejected { block, attempt });
+        self.expect_unreadable(block, attempt);
+    }
+
+    fn expect_unreadable(&mut self, block: Block, attempt: u32) {
         if attempt == BLOCK_ATTEMPTS {
             self.expected.push(EventKind::BlockUnreadable(block));
         }
@@ -226,16 +241,19 @@ impl Telemetry {
     }
 
     fn lost_answer(&self, now: Duration, image: ImageId, limit: Duration) -> Option<EventKind> {
-        let of_image = self
-            .requested
-            .iter()
-            .filter(|(block, _)| block.image == image);
-        let (&block, &requested) =
-            of_image.min_by_key(|(block, requested)| (**requested, **block))?;
+        let (block, requested) = self.oldest_on_the_way(image)?;
         let is_overtaken = requested < self.newest_answered.get(&image).copied()?;
         let waited = now - requested;
         let is_lost = is_overtaken && waited >= limit;
         is_lost.then_some(EventKind::AnswerLost { block, waited })
+    }
+
+    fn oldest_on_the_way(&self, image: ImageId) -> Option<(Block, Duration)> {
+        let on_the_way = self.requested.iter();
+        on_the_way
+            .filter(|(block, _)| block.image == image)
+            .map(|(&block, &requested)| (block, requested))
+            .min_by_key(|&(block, requested)| (requested, block))
     }
 
     fn answer_arrived(&mut self, now: Duration, image: ImageId) {
@@ -259,6 +277,9 @@ impl Telemetry {
         };
         lost_line.connect_at += lost_line.pause();
         self.lost_lines.insert(image, lost_line);
+        let has_answer = self.newest_answered.contains_key(&image);
+        let oldest = self.oldest_on_the_way(image).filter(|_| !has_answer);
+        self.suspect = oldest.map(|(block, _)| block);
         let blocks = self.drop_blocks_on_the_way(image);
         EventKind::LineLost { image, blocks }
     }
@@ -385,6 +406,7 @@ impl Telemetry {
             | EventKind::DiskFailed { .. }
             | EventKind::Stopping
             | EventKind::BlockRejected { .. }
+            | EventKind::BlockSuspected { .. }
             | EventKind::BlockUnreadable(_)
             | EventKind::ImageFailed { .. }
             | EventKind::LineSilent { .. }
