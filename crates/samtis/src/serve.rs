@@ -10,6 +10,7 @@ use std::thread;
 use samtis_core::{Event, EventKind};
 use samtis_engine::{Engine, LocalFile, NamedSource};
 use samtis_mount::Mount;
+use samtis_sftp::Sftp;
 use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
 use signal_hook::iterator::Signals;
 
@@ -114,10 +115,16 @@ fn wait_for_the_end(received: &Receiver<Notice>, engine: &Engine, report: &mut R
 }
 
 fn source(address: &str) -> Result<NamedSource, String> {
+    if let Some(source) = Sftp::new(address) {
+        return Ok(NamedSource {
+            name: source.file_name().to_string(),
+            source: Box::new(source),
+        });
+    }
     let path = address.strip_prefix("file://").map(Path::new);
     let Some((path, name)) = path.and_then(|path| Some((path, path.file_name()?.to_str()?))) else {
         return Err(format!(
-            "{address}: not an address like file:///path/disk.img"
+            "{address}: not an address like sftp://server/path/disk.img or file:///path/disk.img"
         ));
     };
     let source = LocalFile::new(path).map_err(|error| format!("{address}: {error}"))?;

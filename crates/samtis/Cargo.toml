@@ -11,3 +11,4 @@ signal-hook = "0.4.6"
 samtis-core = { path = "../samtis-core" }
 samtis-engine = { path = "../samtis-engine" }
 samtis-mount = { path = "../samtis-mount" }
+samtis-sftp = { path = "../samtis-sftp" }

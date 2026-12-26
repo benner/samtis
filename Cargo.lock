@@ -285,6 +285,7 @@ dependencies = [
  "samtis-core",
  "samtis-engine",
  "samtis-mount",
+ "samtis-sftp",
  "signal-hook",
 ]
 
