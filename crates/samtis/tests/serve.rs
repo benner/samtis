@@ -165,9 +165,10 @@ fn open_file_at_the_end_is_reported() {
 }
 
 #[test]
-fn failed_disk_ends_the_program_with_its_error() {
+fn failed_disk_stops_only_its_image() {
     let folder = TestFolder::new("failed-disk");
     let (address, _) = folder.image("disk.img", 3_000_000);
+    let (small_address, content) = folder.image("small.img", 200_000);
     let mount = folder.images().join("mount");
     let data = folder.images().join("data");
     fs::create_dir_all(&data).unwrap();
@@ -177,13 +178,26 @@ fn failed_disk_ends_the_program_with_its_error() {
     let limited = "trap '' XFSZ; ulimit -f 1000; exec \"$@\"";
     let mut command = Command::new("sh");
     command.args(["-c", limited, "sh", PROGRAM, "serve", "--folder"]);
-    command.arg(folder.images()).arg(&address);
+    command
+        .arg(folder.images())
+        .arg(&address)
+        .arg(&small_address);
     command.stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut program = Program::start(&mut command, mount.clone());
-    let (code, errors) = program.end();
 
+    let line = program.wait_for("until a restart");
+    program.wait_for("small.img: 100% is here");
+    let small = fs::read(folder.mounted("small.img")).unwrap();
+    let failed = fs::read(folder.mounted("disk.img"));
+    let (code, errors) = program.stop("-INT");
+
+    let expected = "disk.img: cannot save data: File too large (os error 27); \
+                    only saved data can be read until a restart\n";
+    assert_eq!(line, expected);
+    assert!(small == content);
+    assert!(failed.is_err());
     assert_eq!(code, Some(1));
-    assert_eq!(errors, "samtis: File too large (os error 27)\n");
+    assert_eq!(errors, format!("samtis: {expected}"));
     assert_eq!(fs::read_dir(mount).unwrap().count(), 0);
 }
 

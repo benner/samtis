@@ -28,6 +28,7 @@ pub(crate) struct Disk {
     synced: BTreeSet<Block>,
     adding: Vec<Block>,
     map: BTreeSet<Block>,
+    pub(crate) has_failed: bool,
 }
 
 impl Disk {
@@ -40,6 +41,7 @@ impl Disk {
             synced: BTreeSet::new(),
             adding: Vec::new(),
             map: BTreeSet::new(),
+            has_failed: false,
         }
     }
 
@@ -113,6 +115,11 @@ impl Disk {
             }
         }
         interrupted
+    }
+
+    pub(crate) fn fail(&mut self, original: &[u8], random: &mut Random) {
+        self.crash(Crash::PowerLoss, original, random);
+        self.has_failed = true;
     }
 
     fn tear(&mut self, block: Block, original: &[u8], random: &mut Random) {

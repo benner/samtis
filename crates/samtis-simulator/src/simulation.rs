@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::mem;
 use std::time::Duration;
 
 use samtis_core::{Action, Block, Core, Event, ImageId, Input, ReadId, Step};
@@ -41,6 +42,7 @@ enum Happening {
     Crash(Crash),
     Cut(Cut),
     Failure(ImageId),
+    DiskFailure(ImageId),
     DelayChange(DelayChange),
 }
 
@@ -163,6 +165,9 @@ impl World {
         for &(at, image) in &conditions.failures {
             world.schedule_happening(at, Happening::Failure(image));
         }
+        for &(at, image) in &conditions.disk_failures {
+            world.schedule_happening(at, Happening::DiskFailure(image));
+        }
         for &change in &conditions.delay_changes {
             world.schedule_happening(change.at, Happening::DelayChange(change));
         }
@@ -232,6 +237,19 @@ impl World {
                     let attempt = self.checker.block_rejected(self.now, block)?;
                     self.telemetry.block_rejected(block, attempt);
                 }
+            }
+            Input::BlockWritten(Block { image, .. })
+            | Input::DataSynced(image)
+            | Input::AddedToMap(image)
+            | Input::DiskFailed(image)
+                if self.images[image.0].disk.has_failed => {}
+            Input::DiskFailed(image) => {
+                self.servers[image.0].connection = Connection::Failed;
+                let state = &mut self.images[image.0];
+                let map = state.disk.map().clone();
+                state.disk.fail(&state.original, &mut self.random);
+                let blocks = self.checker.disk_failed(self.now, image, &map)?;
+                self.telemetry.disk_failed(image, blocks);
             }
             Input::BlockWritten(block) => {
                 let image = &mut self.images[block.image.0];
@@ -336,6 +354,7 @@ impl World {
                 Happening::Crash(_)
                     | Happening::Cut(_)
                     | Happening::Failure(_)
+                    | Happening::DiskFailure(_)
                     | Happening::DelayChange(_)
                     | Happening::Input(Input::ReadArrived { .. })
             )
@@ -362,7 +381,8 @@ impl World {
         }
         for position in 0..self.servers.len() {
             let server = &mut self.servers[position];
-            if server.connection == Connection::Failed {
+            let had_failed_disk = mem::take(&mut self.images[position].disk.has_failed);
+            if server.connection == Connection::Failed && !had_failed_disk {
                 server.connection = Connection::Ready;
                 self.schedule_happening(self.now, Happening::Failure(ImageId(position)));
                 continue;
@@ -377,6 +397,14 @@ impl World {
                 };
                 self.schedule_happening(cut.at, Happening::Cut(cut));
             }
+        }
+    }
+
+    fn check_disk(&self, image: ImageId) -> Result<(), Problem> {
+        if self.images[image.0].disk.has_failed {
+            Err(Problem::FailedDiskUsed(image))
+        } else {
+            Ok(())
         }
     }
 
@@ -396,6 +424,7 @@ impl World {
                     }
                 }
                 Action::Write(block) => {
+                    self.check_disk(block.image)?;
                     self.checker.write_started(block)?;
                     let image = &mut self.images[block.image.0];
                     image.disk.start_write(block);
@@ -404,11 +433,13 @@ impl World {
                     self.schedule(written, Input::BlockWritten(block));
                 }
                 Action::SyncData(image) => {
+                    self.check_disk(image)?;
                     self.images[image.0].disk.start_sync()?;
                     let synced = self.now + self.random.microseconds(0..=3_000_000);
                     self.schedule(synced, Input::DataSynced(image));
                 }
                 Action::AddToMap { image, blocks } => {
+                    self.check_disk(image)?;
                     self.images[image.0].disk.start_adding_to_map(blocks)?;
                     let written = self.now + self.random.microseconds(0..=1_000_000);
                     self.schedule(written, Input::AddedToMap(image));
@@ -465,6 +496,10 @@ impl World {
                 Some(Happening::Failure(image)) => {
                     self.lose_answers(image);
                     self.give(Input::ImageFailed(image), program)?;
+                }
+                Some(Happening::DiskFailure(image)) => {
+                    self.lose_answers(image);
+                    self.give(Input::DiskFailed(image), program)?;
                 }
                 Some(Happening::DelayChange(change)) => {
                     self.servers[change.image.0].delay = change.delay;

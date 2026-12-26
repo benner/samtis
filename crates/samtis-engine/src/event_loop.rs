@@ -1,8 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
-use std::io;
 use std::ops::ControlFlow;
-use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender};
+use std::sync::{Arc, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -25,6 +24,7 @@ pub(crate) struct ImageState {
     pub(crate) line_number: u64,
     pub(crate) writer: Sender<(u64, Vec<u8>)>,
     pub(crate) saver: Sender<SaveTask>,
+    pub(crate) failure: Arc<OnceLock<String>>,
 }
 
 impl ImageState {
@@ -72,7 +72,7 @@ impl EventLoop {
         }
     }
 
-    pub(crate) fn run(&mut self, waiting: &Receiver<Message>) -> Option<io::Error> {
+    pub(crate) fn run(&mut self, waiting: &Receiver<Message>) {
         loop {
             let now = self.started.elapsed();
             let next_timer = self.timers.first().copied();
@@ -83,7 +83,7 @@ impl EventLoop {
             } else if let Ok(message) = waiting.recv_timeout(sleep) {
                 match self.input_of(message) {
                     ControlFlow::Continue(input) => self.inputs.extend(input),
-                    ControlFlow::Break(error) => return error,
+                    ControlFlow::Break(()) => return,
                 }
             }
             while let Some(input) = self.inputs.pop_front() {
@@ -93,7 +93,7 @@ impl EventLoop {
         }
     }
 
-    fn input_of(&mut self, message: Message) -> ControlFlow<Option<io::Error>, Option<Input>> {
+    fn input_of(&mut self, message: Message) -> ControlFlow<(), Option<Input>> {
         let input = match message {
             Message::Read {
                 image,
@@ -155,8 +155,13 @@ impl EventLoop {
             Message::Written(block) => Some(Input::BlockWritten(block)),
             Message::Synced(image) => Some(Input::DataSynced(image)),
             Message::AddedToMap(image) => Some(Input::AddedToMap(image)),
-            Message::DiskFailed(error) => return ControlFlow::Break(Some(error)),
-            Message::Stop => return ControlFlow::Break(None),
+            Message::DiskFailed { image, error } => {
+                let state = &mut self.images[image.0];
+                state.close_line();
+                let _ = state.failure.set(error.to_string());
+                Some(Input::DiskFailed(image))
+            }
+            Message::Stop => return ControlFlow::Break(()),
         };
         ControlFlow::Continue(input)
     }
@@ -256,6 +261,7 @@ mod tests {
             line_number: 0,
             writer: channel().0,
             saver: channel().0,
+            failure: Arc::default(),
         };
         let core = Core::resume(&[BLOCK_SIZE], []);
         let mut event_loop = EventLoop::new(core, vec![state], messages, Box::new(drop));

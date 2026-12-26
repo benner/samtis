@@ -37,6 +37,7 @@ fn conditions(cuts: &[(u64, u64)]) -> Conditions {
         cuts: cuts.collect(),
         lost_answers: Vec::new(),
         failures: Vec::new(),
+        disk_failures: Vec::new(),
         bad_blocks: Vec::new(),
     }
 }

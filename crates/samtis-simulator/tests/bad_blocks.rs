@@ -34,6 +34,7 @@ fn conditions(bad_answers: u32, in_background: bool, reads_at: &[u64]) -> Condit
         cuts: Vec::new(),
         lost_answers: Vec::new(),
         failures: Vec::new(),
+        disk_failures: Vec::new(),
         bad_blocks: vec![BadBlock {
             block: BAD,
             bad_answers,

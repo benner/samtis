@@ -42,12 +42,12 @@ pub struct Image {
 struct SharedImage {
     image: Image,
     data: Arc<DataFile>,
+    failure: Arc<OnceLock<String>>,
 }
 
 pub struct Engine {
     messages: Sender<Message>,
     images: Vec<SharedImage>,
-    failure: Arc<OnceLock<String>>,
     threads: Vec<JoinHandle<()>>,
     _folder: Folder,
 }
@@ -86,13 +86,16 @@ impl Engine {
             let blocks_at_start = (saved.len() - already_saved) as u64;
             let (data, mut map) = (Arc::new(files.data), files.map);
             let written = data.clone();
-            let (writer, writing) =
-                worker::start(messages.clone(), move |(number, bytes): (u64, Vec<u8>)| {
+            let (writer, writing) = worker::start(
+                messages.clone(),
+                image,
+                move |(number, bytes): (u64, Vec<u8>)| {
                     written.write_block(number, &bytes)?;
                     Ok(Message::Written(Block { image, number }))
-                });
+                },
+            );
             let synced = data.clone();
-            let (saver, saving) = worker::start(messages.clone(), move |task| match task {
+            let (saver, saving) = worker::start(messages.clone(), image, move |task| match task {
                 SaveTask::Sync => synced.sync().map(|()| Message::Synced(image)),
                 SaveTask::AddToMap(numbers) => {
                     map.add(&numbers).map(|()| Message::AddedToMap(image))
@@ -105,7 +108,12 @@ impl Engine {
                 size,
                 blocks_at_start,
             };
-            images.push(SharedImage { image, data });
+            let failure = Arc::new(OnceLock::new());
+            images.push(SharedImage {
+                image,
+                data,
+                failure: failure.clone(),
+            });
             states.push(ImageState {
                 source,
                 size,
@@ -113,23 +121,17 @@ impl Engine {
                 line_number: 0,
                 writer,
                 saver,
+                failure,
             });
         }
         let sizes: Vec<u64> = images.iter().map(|shared| shared.image.size).collect();
         let core = Core::resume(&sizes, saved);
         let mut event_loop = EventLoop::new(core, states, messages.clone(), listener);
-        let failure = Arc::new(OnceLock::new());
-        let failed = failure.clone();
-        let mut threads = vec![thread::spawn(move || {
-            if let Some(error) = event_loop.run(&waiting) {
-                let _ = failed.set(error.to_string());
-            }
-        })];
+        let mut threads = vec![thread::spawn(move || event_loop.run(&waiting))];
         threads.extend(workers);
         Ok(Self {
             messages,
             images,
-            failure,
             threads,
             _folder: folder,
         })
@@ -143,14 +145,15 @@ impl Engine {
         self.images.iter().map(|shared| &shared.image)
     }
 
-    pub fn failure(&self) -> Option<&str> {
-        self.failure.get().map(String::as_str)
+    pub fn failure(&self, image: ImageId) -> Option<&str> {
+        self.images[image.0].failure.get().map(String::as_str)
     }
 
     pub fn read(&self, image: ImageId, offset: u64, length: u64) -> io::Result<Vec<u8>> {
         let SharedImage {
             image: shared,
             data,
+            ..
         } = &self.images[image.0];
         let length = length.min(shared.size.saturating_sub(offset));
         let (reply, answer) = channel();
@@ -160,17 +163,15 @@ impl Engine {
             length,
             reply,
         });
-        let is_here = answer.recv().map_err(|_| self.stopped())?;
-        if !is_here {
-            return Err(io::Error::other("the source does not deliver this data"));
+        let stopped = |_| io::Error::other("samtis has stopped");
+        if !answer.recv().map_err(stopped)? {
+            let failure = self.failure(image);
+            let reason = failure.unwrap_or("the source does not deliver this data");
+            return Err(io::Error::other(reason));
         }
         let mut bytes = vec![0; length as usize];
         data.read(offset, &mut bytes)?;
         Ok(bytes)
-    }
-
-    fn stopped(&self) -> io::Error {
-        io::Error::other(self.failure().unwrap_or("samtis has stopped"))
     }
 }
 
@@ -186,6 +187,7 @@ impl Drop for Engine {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::local_file::LocalFile;
     use crate::source::Line;
 
     struct NeverAnswers;
@@ -209,26 +211,46 @@ mod tests {
     }
 
     #[test]
-    fn failed_disk_ends_waiting_and_later_reads_with_its_error() {
+    fn failed_disk_ends_only_the_reads_of_its_image() {
         let path = std::env::temp_dir().join(format!("samtis-engine-{}", std::process::id()));
-        let source = NamedSource {
-            name: "disk".to_string(),
-            source: Box::new(NeverAnswers),
-        };
-        let engine = Engine::start(&path, vec![source], Box::new(|_| {})).unwrap();
+        std::fs::create_dir_all(&path).unwrap();
+        std::fs::write(path.join("source"), "works").unwrap();
+        let sources = vec![
+            NamedSource {
+                name: "fails".to_string(),
+                source: Box::new(NeverAnswers),
+            },
+            NamedSource {
+                name: "works".to_string(),
+                source: Box::new(LocalFile::new(&path.join("source")).unwrap()),
+            },
+        ];
+        let engine = Engine::start(&path, sources, Box::new(|_| {})).unwrap();
+        let (fails, works) = (ImageId(0), ImageId(1));
 
         let waiting = thread::scope(|scope| {
-            let waiting = scope.spawn(|| engine.read(ImageId(0), 0, 5));
+            let waiting = scope.spawn(|| engine.read(fails, 0, 5));
             thread::sleep(std::time::Duration::from_millis(50));
-            let full = io::Error::other("the disk is full");
-            engine.messages.send(Message::DiskFailed(full)).unwrap();
+            let error = io::Error::other("the disk is full");
+            let failed = Message::DiskFailed {
+                image: fails,
+                error,
+            };
+            engine.messages.send(failed).unwrap();
             waiting.join().unwrap()
         });
-        let later = engine.read(ImageId(0), 0, 5);
+        let later = engine.read(fails, 0, 5);
+        let other = engine.read(works, 0, 5);
 
         std::fs::remove_dir_all(&path).unwrap();
         for result in [waiting, later] {
             assert_eq!(result.unwrap_err().to_string(), "the disk is full");
         }
+        assert_eq!(engine.failure(fails), Some("the disk is full"));
+        assert_eq!(engine.failure(works), None);
+        assert_eq!(other.unwrap(), b"works");
+        engine.messages.send(Message::Stop).unwrap();
+        let stopped = engine.read(works, 0, 5).unwrap_err();
+        assert_eq!(stopped.to_string(), "samtis has stopped");
     }
 }

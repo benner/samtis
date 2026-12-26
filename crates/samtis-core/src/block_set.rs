@@ -23,6 +23,10 @@ impl BlockSet {
     pub(crate) fn insert(&mut self, block: Block) {
         self.words[word_index(block.number)] |= bit(block);
     }
+
+    pub(crate) fn remove(&mut self, block: Block) {
+        self.words[word_index(block.number)] &= !bit(block);
+    }
 }
 
 fn word_index(position: u64) -> usize {
@@ -62,5 +66,22 @@ mod tests {
             .collect();
 
         assert_eq!(found, [0, 63, 64, 129]);
+    }
+
+    #[test]
+    fn removing_a_block_does_not_touch_its_neighbors() {
+        let mut blocks = BlockSet::new(130);
+        for inserted in 62..66 {
+            blocks.insert(numbered(inserted));
+        }
+        for removed in [63, 64, 64, 129] {
+            blocks.remove(numbered(removed));
+        }
+
+        let found: Vec<u64> = (0..130)
+            .filter(|&block| blocks.contains(numbered(block)))
+            .collect();
+
+        assert_eq!(found, [62, 65]);
     }
 }

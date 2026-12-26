@@ -39,6 +39,7 @@ pub enum Problem {
     AnswerNotReported(ReadId),
     AddedToMapBeforeSync(Block),
     TwoSyncsAtOnce,
+    FailedDiskUsed(ImageId),
     NeverFetched(Block),
     NeverSaved(Block),
     NeverEnds,
@@ -60,6 +61,7 @@ struct Read {
     last_progress: Duration,
     given_up: Option<Duration>,
     failed: bool,
+    fetched_at: Option<Duration>,
     answered: Option<Waited>,
     reported: bool,
 }
@@ -134,6 +136,7 @@ impl Checker {
             last_progress: now,
             given_up: None,
             failed: false,
+            fetched_at: None,
             answered: None,
             reported: false,
         };
@@ -247,9 +250,10 @@ impl Checker {
         }
         self.reads.entry(id).and_modify(|read| {
             read.failed = true;
+            let fetched_at = read.fetched_at.unwrap_or(now);
             read.answered = Some(Waited {
-                line: now - read.arrived,
-                disk: Duration::ZERO,
+                line: fetched_at - read.arrived,
+                disk: now - fetched_at,
             });
         });
         Ok(())
@@ -279,6 +283,34 @@ impl Checker {
     pub(crate) fn image_failed(&mut self, now: Duration, image: ImageId) -> Result<(), Problem> {
         self.images[image.0].has_failed = true;
         self.line_lost(now, image)
+    }
+
+    pub(crate) fn disk_failed(
+        &mut self,
+        now: Duration,
+        image: ImageId,
+        map: &BTreeSet<Block>,
+    ) -> Result<u64, Problem> {
+        let waits_for_the_disk: Vec<ReadId> = self
+            .reads
+            .iter()
+            .filter(|(_, read)| read.image == image && read.answered.is_none())
+            .filter(|(_, read)| !self.is_missing_blocks(read))
+            .map(|(id, _)| *id)
+            .collect();
+        for id in waits_for_the_disk {
+            let fetched_at = self.last_fetch(&self.reads[&id]);
+            self.reads
+                .entry(id)
+                .and_modify(|read| read.fetched_at = Some(fetched_at));
+        }
+        let is_forgotten =
+            |block: &Block, _: &mut Duration| block.image == image && !map.contains(block);
+        let forgotten = self.fetched.extract_if(.., is_forgotten).count();
+        self.written
+            .retain(|block| block.image != image || map.contains(block));
+        self.image_failed(now, image)?;
+        Ok(forgotten as u64)
     }
 
     pub(crate) fn line_ready(&mut self, image: ImageId) {
@@ -351,28 +383,31 @@ impl Checker {
     ) -> Result<(), Problem> {
         let read = self
             .reads
-            .get_mut(&id)
+            .get(&id)
             .filter(|read| read.answered.is_none())
             .ok_or(Problem::UnexpectedAnswer(id))?;
-        let last_fetch = self
-            .fetched
-            .iter()
-            .filter(|(block, _)| read.needs(**block))
-            .map(|(_, fetched)| *fetched)
-            .max()
-            .unwrap_or_default()
-            .max(read.arrived);
-        read.answered = Some(Waited {
+        let last_fetch = self.last_fetch(read);
+        let waited = Waited {
             line: last_fetch - read.arrived,
             disk: now - last_fetch,
-        });
+        };
         let bytes = read.bytes.start as usize..read.bytes.end as usize;
         let image = &images[read.image.0];
+        self.reads
+            .entry(id)
+            .and_modify(|read| read.answered = Some(waited));
         if image.disk.bytes()[bytes.clone()] == image.original[bytes] {
             Ok(())
         } else {
             Err(Problem::WrongBytes(id))
         }
+    }
+
+    fn last_fetch(&self, read: &Read) -> Duration {
+        let needed = |(block, _): &(&Block, &Duration)| read.needs(**block);
+        let fetches = self.fetched.iter().filter(needed);
+        let last = fetches.map(|(_, fetched)| *fetched).max();
+        last.unwrap_or_default().max(read.arrived)
     }
 
     pub(crate) fn event(&mut self, event: Event) -> Result<(), Problem> {

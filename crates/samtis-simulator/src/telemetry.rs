@@ -47,6 +47,7 @@ pub(crate) struct Telemetry {
     expected: Vec<EventKind>,
     lost_lines: BTreeMap<ImageId, LostLine>,
     failed_images: BTreeSet<ImageId>,
+    failed_disks: BTreeSet<ImageId>,
     silent_since: BTreeMap<ImageId, Duration>,
     newest_answered: BTreeMap<ImageId, Duration>,
     attempts_without_a_block: BTreeMap<ImageId, (Duration, u32)>,
@@ -107,6 +108,28 @@ impl Telemetry {
                 self.not_written.remove(&block);
                 self.background_block_gone(block);
                 self.answer_arrived(now, block.image);
+                None
+            }
+            Input::BlockWritten(Block { image, .. })
+            | Input::DataSynced(image)
+            | Input::AddedToMap(image)
+            | Input::DiskFailed(image)
+                if self.failed_disks.contains(&image) =>
+            {
+                Some(EventKind::LateDiskMessageIgnored(image))
+            }
+            Input::DiskFailed(image) => {
+                self.lost_lines.remove(&image);
+                self.failed_images.insert(image);
+                self.failed_disks.insert(image);
+                self.saves.remove(&image);
+                self.drop_blocks_on_the_way(image);
+                let is_of_image = |block: &Block| block.image == image;
+                let being_written: Vec<Block> =
+                    self.not_written.extract_if(.., is_of_image).collect();
+                for block in being_written {
+                    self.background_block_gone(block);
+                }
                 None
             }
             Input::BlockWritten(block) => {
@@ -170,6 +193,10 @@ impl Telemetry {
             Input::Woke => None,
         };
         self.expected = expected.into_iter().collect();
+    }
+
+    pub(crate) fn disk_failed(&mut self, image: ImageId, blocks: u64) {
+        self.expected.push(EventKind::DiskFailed { image, blocks });
     }
 
     pub(crate) fn block_rejected(&mut self, block: Block, attempt: u32) {
@@ -339,6 +366,8 @@ impl Telemetry {
             | EventKind::LineLost { .. }
             | EventKind::LateBlockIgnored(_)
             | EventKind::LateLineMessageIgnored(_)
+            | EventKind::LateDiskMessageIgnored(_)
+            | EventKind::DiskFailed { .. }
             | EventKind::BlockRejected { .. }
             | EventKind::BlockUnreadable(_)
             | EventKind::ImageFailed { .. }
