@@ -1,0 +1,30 @@
+use std::path::PathBuf;
+
+use clap::{Parser, Subcommand};
+
+#[derive(Parser)]
+#[command(version, about)]
+pub(crate) struct Arguments {
+    #[command(subcommand)]
+    pub(crate) command: Command,
+}
+
+#[derive(Subcommand)]
+pub(crate) enum Command {
+    #[command(about = "Show images as files and download them in the background")]
+    Serve {
+        #[arg(long, help = "Keeps the downloaded data")]
+        folder: PathBuf,
+        #[arg(
+            long,
+            help = "Empty folder where the images appear [default: FOLDER/mount]"
+        )]
+        mount: Option<PathBuf>,
+        #[arg(
+            required = true,
+            value_name = "ADDRESS",
+            help = "file:///path/disk.img"
+        )]
+        addresses: Vec<String>,
+    },
+}

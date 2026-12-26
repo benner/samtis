@@ -1,0 +1,219 @@
+use std::env;
+use std::fs::{self, File};
+use std::io::{BufRead, BufReader, Read};
+use std::path::PathBuf;
+use std::process::{self, Child, ChildStdout, Command, Output, Stdio};
+
+const PROGRAM: &str = env!("CARGO_BIN_EXE_samtis");
+
+struct TestFolder(PathBuf);
+
+impl TestFolder {
+    fn new(test: &str) -> Self {
+        let name = format!("samtis-serve-{}-{test}", process::id());
+        let path = env::temp_dir().join(name);
+        fs::create_dir_all(&path).unwrap();
+        Self(path)
+    }
+
+    fn image(&self, name: &str, size: usize) -> (String, Vec<u8>) {
+        let path = self.0.join(name);
+        let bytes: Vec<u8> = (0..size)
+            .map(|position| (position / 7 % 251) as u8)
+            .collect();
+        fs::write(&path, &bytes).unwrap();
+        (format!("file://{}", path.display()), bytes)
+    }
+
+    fn images(&self) -> PathBuf {
+        self.0.join("images")
+    }
+
+    fn mounted(&self, name: &str) -> PathBuf {
+        self.images().join("mount").join(name)
+    }
+
+    fn command(&self, addresses: &[&str]) -> Command {
+        let mut command = Command::new(PROGRAM);
+        command.arg("serve").arg("--folder").arg(self.images());
+        command.args(addresses);
+        command.stdout(Stdio::piped()).stderr(Stdio::piped());
+        command
+    }
+
+    fn error(&self, addresses: &[&str]) -> String {
+        let output = self.command(addresses).output().unwrap();
+        assert_eq!(output.status.code(), Some(1));
+        String::from_utf8(output.stderr).unwrap()
+    }
+}
+
+impl Drop for TestFolder {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+struct Program {
+    child: Child,
+    lines: BufReader<ChildStdout>,
+    mount: PathBuf,
+}
+
+impl Program {
+    fn start(command: &mut Command, mount: PathBuf) -> Self {
+        let mut child = command.spawn().unwrap();
+        let lines = BufReader::new(child.stdout.take().unwrap());
+        Self {
+            child,
+            lines,
+            mount,
+        }
+    }
+
+    fn wait_for(&mut self, end: &str) -> String {
+        let mut line = String::new();
+        while !line.trim_end().ends_with(end) {
+            line.clear();
+            let length = self.lines.read_line(&mut line).unwrap();
+            assert!(length > 0, "no line ends with {end:?}");
+        }
+        line
+    }
+
+    fn stop(mut self, signal: &str) -> (Option<i32>, String) {
+        let id = self.child.id().to_string();
+        let sent = Command::new("kill").arg(signal).arg(id).status().unwrap();
+        assert!(sent.success());
+        self.end()
+    }
+
+    fn end(&mut self) -> (Option<i32>, String) {
+        let status = self.child.wait().unwrap();
+        let mut errors = String::new();
+        let mut stream = self.child.stderr.take().unwrap();
+        stream.read_to_string(&mut errors).unwrap();
+        (status.code(), errors)
+    }
+}
+
+impl Drop for Program {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        let mut unmount = Command::new("fusermount3");
+        unmount.arg("-u").arg("-z").arg(&self.mount);
+        let _: Option<Output> = unmount.output().ok();
+    }
+}
+
+#[test]
+fn images_appear_are_copied_and_disappear_at_the_end() {
+    for signal in ["-INT", "-TERM", "-HUP"] {
+        let folder = TestFolder::new(&format!("copy{signal}"));
+        let (first, content) = folder.image("C.img", 3_000_000);
+        let (second, _) = folder.image("D.img", 0);
+        let mount = folder.images().join("mount");
+        let mut command = folder.command(&[&first, &second]);
+        let mut program = Program::start(&mut command, mount.clone());
+
+        let line = program.wait_for("C.img: 0% is here");
+        let path = folder.mounted("C.img");
+        assert_eq!(line, format!("{}: 0% is here\n", path.display()));
+        program.wait_for("D.img: 100% is here");
+        assert!(fs::read(path).unwrap() == content);
+        assert_eq!(fs::read(folder.mounted("D.img")).unwrap(), []);
+        program.wait_for("C.img: 100% is here");
+
+        assert_eq!(program.stop(signal), (Some(0), String::new()));
+        assert_eq!(fs::read_dir(mount).unwrap().count(), 0);
+    }
+}
+
+#[test]
+fn killed_program_can_be_started_again() {
+    let folder = TestFolder::new("killed");
+    let (address, content) = folder.image("disk.img", 3_000_000);
+    let other = folder.0.join("other");
+    let mut command = folder.command(&["--mount", other.to_str().unwrap(), &address]);
+    let mut program = Program::start(&mut command, PathBuf::from("/nowhere"));
+    program.wait_for("disk.img: 100% is here");
+    drop(program);
+    assert!(fs::read_dir(&other).is_err());
+
+    let mut program = Program::start(&mut command, other.clone());
+    program.wait_for("% is here");
+
+    assert!(fs::read(other.join("disk.img")).unwrap() == content);
+    assert_eq!(program.stop("-INT"), (Some(0), String::new()));
+}
+
+#[test]
+fn open_file_at_the_end_is_reported() {
+    let folder = TestFolder::new("open");
+    let (address, _) = folder.image("disk.img", 100);
+    let mount = folder.images().join("mount");
+    let mut program = Program::start(&mut folder.command(&[&address]), mount.clone());
+    program.wait_for("% is here");
+    let _file = File::open(folder.mounted("disk.img")).unwrap();
+
+    let (code, errors) = program.stop("-INT");
+
+    assert_eq!(code, Some(1));
+    let start = format!("samtis: {}: Device or resource busy", mount.display());
+    assert!(errors.starts_with(&start), "{errors}");
+}
+
+#[test]
+fn failed_disk_ends_the_program_with_its_error() {
+    let folder = TestFolder::new("failed-disk");
+    let (address, _) = folder.image("disk.img", 3_000_000);
+    let mount = folder.images().join("mount");
+    let data = folder.images().join("data");
+    fs::create_dir_all(&data).unwrap();
+    let data = File::create(data.join("disk.img.partial")).unwrap();
+    data.set_len(3_000_000).unwrap();
+
+    let limited = "trap '' XFSZ; ulimit -f 1000; exec \"$@\"";
+    let mut command = Command::new("sh");
+    command.args(["-c", limited, "sh", PROGRAM, "serve", "--folder"]);
+    command.arg(folder.images()).arg(&address);
+    command.stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut program = Program::start(&mut command, mount.clone());
+    let (code, errors) = program.end();
+
+    assert_eq!(code, Some(1));
+    assert_eq!(errors, "samtis: File too large (os error 27)\n");
+    assert_eq!(fs::read_dir(mount).unwrap().count(), 0);
+}
+
+#[test]
+fn wrong_start_is_explained() {
+    let folder = TestFolder::new("errors");
+    let (address, _) = folder.image("disk.img", 100);
+    let is_a_file = folder.0.join("disk.img");
+    let is_a_file = is_a_file.to_str().unwrap();
+
+    let expected = [
+        (
+            vec!["http://host/a.img"],
+            "http://host/a.img: not an address like",
+        ),
+        (vec!["file://"], "file://: not an address like"),
+        (
+            vec!["file:///missing.img"],
+            "file:///missing.img: No such file",
+        ),
+        (vec![address.as_str(); 2], "two images are called"),
+        (vec!["--mount", is_a_file, &address], is_a_file),
+        (
+            vec!["--mount", folder.0.to_str().unwrap(), &address],
+            folder.0.to_str().unwrap(),
+        ),
+    ];
+
+    for (arguments, start) in expected {
+        let error = folder.error(&arguments);
+        assert!(error.starts_with(&format!("samtis: {start}")), "{error}");
+    }
+}
