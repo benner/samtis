@@ -1,0 +1,35 @@
+use std::fs;
+use std::io;
+use std::path::Path;
+use std::sync::Arc;
+
+use fuser::{BackgroundSession, Config, MountOption, spawn_mount};
+use samtis_engine::Engine;
+
+use crate::files::Files;
+
+pub struct Mount {
+    session: BackgroundSession,
+}
+
+impl Mount {
+    pub fn new(engine: Arc<Engine>, folder: &Path) -> io::Result<Self> {
+        if fs::read_dir(folder)?.next().is_some() {
+            return Err(io::ErrorKind::DirectoryNotEmpty.into());
+        }
+        let files = Files::new(engine, &fs::metadata(folder)?);
+        let mut config = Config::default();
+        config.mount_options = vec![
+            MountOption::RO,
+            MountOption::DefaultPermissions,
+            MountOption::FSName("samtis".to_string()),
+            MountOption::Subtype("samtis".to_string()),
+        ];
+        let session = spawn_mount(files, folder, &config)?;
+        Ok(Self { session })
+    }
+
+    pub fn unmount(self) -> io::Result<()> {
+        self.session.umount_and_join()
+    }
+}
