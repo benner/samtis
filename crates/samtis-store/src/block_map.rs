@@ -1,0 +1,158 @@
+use std::collections::BTreeSet;
+use std::fs::{self, File, OpenOptions};
+use std::io;
+use std::os::unix::fs::FileExt;
+use std::path::Path;
+
+use samtis_core::BLOCK_SIZE;
+
+use crate::OpenError;
+
+const PAGE_SIZE: usize = 4096;
+const BITS_PER_BYTE: u64 = u8::BITS as u64;
+
+#[derive(Debug)]
+pub struct BlockMap {
+    file: File,
+    bits: Vec<u8>,
+    block_count: u64,
+}
+
+impl BlockMap {
+    pub(crate) fn create(
+        path: &Path,
+        source: &str,
+        size: u64,
+        folder: &File,
+    ) -> Result<Self, OpenError> {
+        let block_count = size.div_ceil(BLOCK_SIZE);
+        let bits = vec![0; bytes_for(block_count)];
+        let mut content = header(source, size)?;
+        content.extend(&bits);
+        let new_path = path.with_added_extension("new");
+        let mut options = OpenOptions::new();
+        options.read(true).write(true).create(true).truncate(true);
+        let file = options.open(&new_path).map_err(OpenError::at(&new_path))?;
+        let written = file
+            .write_all_at(&content, 0)
+            .and_then(|()| file.sync_all());
+        written.map_err(OpenError::at(&new_path))?;
+        let renamed = fs::rename(&new_path, path).and_then(|()| folder.sync_all());
+        renamed.map_err(OpenError::at(path))?;
+        Ok(Self {
+            file,
+            bits,
+            block_count,
+        })
+    }
+
+    pub(crate) fn open(path: &Path, source: &str, size: u64) -> Result<Self, OpenError> {
+        let file = OpenOptions::new().read(true).write(true).open(path);
+        let file = file.map_err(OpenError::at(path))?;
+        let content = fs::read(path).map_err(OpenError::at(path))?;
+        let expected_header = header(source, size)?;
+        if let Some(header) = content.get(..PAGE_SIZE)
+            && header != expected_header
+        {
+            let (found, expected) = first_difference(header, &expected_header);
+            return Err(OpenError::OtherImage {
+                path: path.to_path_buf(),
+                found,
+                expected,
+            });
+        }
+        let block_count = size.div_ceil(BLOCK_SIZE);
+        let expected = PAGE_SIZE + bytes_for(block_count);
+        if content.len() != expected {
+            return Err(OpenError::WrongLength {
+                path: path.to_path_buf(),
+                found: content.len() as u64,
+                expected: expected as u64,
+            });
+        }
+        Ok(Self {
+            file,
+            bits: content[PAGE_SIZE..].to_vec(),
+            block_count,
+        })
+    }
+
+    pub fn blocks(&self) -> impl Iterator<Item = u64> {
+        let is_here = |number: &u64| self.bits[byte_of(*number)] & bit_of(*number) != 0;
+        (0..self.block_count).filter(is_here)
+    }
+
+    pub fn add(&mut self, blocks: &[u64]) -> io::Result<()> {
+        let mut changed_pages = BTreeSet::new();
+        for &number in blocks {
+            assert!(number < self.block_count, "block {number} is in the image");
+            self.bits[byte_of(number)] |= bit_of(number);
+            changed_pages.insert(byte_of(number) / PAGE_SIZE);
+        }
+        for page in changed_pages {
+            let start = page * PAGE_SIZE;
+            let end = self.bits.len().min(start + PAGE_SIZE);
+            let position = (PAGE_SIZE + start) as u64;
+            self.file.write_all_at(&self.bits[start..end], position)?;
+        }
+        self.file.sync_data()
+    }
+}
+
+fn header(source: &str, size: u64) -> Result<Vec<u8>, OpenError> {
+    let text = format!(
+        "samtis map\nversion 1\nblock size {BLOCK_SIZE}\nimage size {size}\nsource {source}\n"
+    );
+    let mut page = text.into_bytes();
+    if page.len() > PAGE_SIZE {
+        return Err(OpenError::SourceTooLong(source.to_string()));
+    }
+    page.resize(PAGE_SIZE, 0);
+    Ok(page)
+}
+
+fn first_difference(found: &[u8], expected: &[u8]) -> (String, String) {
+    let [found, expected] = [found, expected].map(String::from_utf8_lossy);
+    let mut found = found.lines();
+    expected
+        .lines()
+        .map(|expected| (found.next().unwrap_or_default(), expected))
+        .find(|(found, expected)| found != expected)
+        .map(|(found, expected)| (shortened(found), shortened(expected)))
+        .unwrap_or_default()
+}
+
+fn shortened(line: &str) -> String {
+    let text = line.trim_end_matches('\0');
+    text.chars().take(200).collect()
+}
+
+fn bytes_for(block_count: u64) -> usize {
+    byte_of(block_count.next_multiple_of(BITS_PER_BYTE))
+}
+
+fn byte_of(number: u64) -> usize {
+    usize::try_from(number / BITS_PER_BYTE).expect("the block map fits in memory")
+}
+
+fn bit_of(number: u64) -> u8 {
+    1 << (number % BITS_PER_BYTE)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn failed_write_and_failed_sync_are_reported() {
+        for device in ["/dev/full", "/dev/null"] {
+            let mut map = BlockMap {
+                file: File::options().write(true).open(device).unwrap(),
+                bits: vec![0],
+                block_count: 8,
+            };
+
+            assert!(map.add(&[0]).is_err(), "{device}");
+        }
+    }
+}

@@ -1,0 +1,385 @@
+use std::fs::{self, File};
+use std::os::unix::fs::{FileExt, MetadataExt};
+use std::path::{Path, PathBuf};
+
+use samtis_core::BLOCK_SIZE;
+use samtis_store::{Folder, ImageFiles, OpenError};
+
+const NAME: &str = "foo.img";
+const SOURCE: &str = "sftp://server/data/foo.img";
+const SIZE: u64 = 10 * BLOCK_SIZE + 5;
+const HEADER_SIZE: u64 = 4096;
+
+struct TestFolder(PathBuf);
+
+impl TestFolder {
+    fn new(test: &str) -> Self {
+        let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join(test);
+        let _ = fs::remove_dir_all(&path);
+        Self(path)
+    }
+
+    fn open(&self) -> Result<ImageFiles, OpenError> {
+        self.open_as(NAME, SOURCE, SIZE)
+    }
+
+    fn open_as(&self, name: &str, source: &str, size: u64) -> Result<ImageFiles, OpenError> {
+        Folder::open(&self.0)?.open_image(name, source, size)
+    }
+
+    fn message(&self) -> String {
+        self.open().err().unwrap().to_string()
+    }
+
+    fn data(&self) -> PathBuf {
+        self.0.join("data/foo.img.partial")
+    }
+
+    fn map(&self) -> PathBuf {
+        self.0.join("data/foo.img.map")
+    }
+}
+
+impl Drop for TestFolder {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn block(number: u64) -> Vec<u8> {
+    vec![number as u8 + 1; BLOCK_SIZE as usize]
+}
+
+fn save(files: &mut ImageFiles, numbers: &[u64]) {
+    for &number in numbers {
+        files.data.write_block(number, &block(number)).unwrap();
+    }
+    files.data.sync().unwrap();
+    files.map.add(numbers).unwrap();
+}
+
+fn blocks(files: &ImageFiles) -> Vec<u64> {
+    files.map.blocks().collect()
+}
+
+#[test]
+fn saved_blocks_are_here_after_a_restart() {
+    let folder = TestFolder::new("restart");
+    let mut files = folder.open().unwrap();
+    assert_eq!(blocks(&files), []);
+    save(&mut files, &[7, 0]);
+    save(&mut files, &[8]);
+    drop(files);
+
+    let files = folder.open().unwrap();
+
+    let mut bytes = vec![0; BLOCK_SIZE as usize + 2];
+    files.data.read(8 * BLOCK_SIZE - 1, &mut bytes).unwrap();
+    assert_eq!(blocks(&files), [0, 7, 8]);
+    assert_eq!(bytes[..2], [8, 9]);
+    assert_eq!(bytes[BLOCK_SIZE as usize + 1..], [0]);
+}
+
+#[test]
+fn block_that_was_not_added_to_the_map_is_missing_after_a_restart() {
+    let folder = TestFolder::new("not-added");
+    let mut files = folder.open().unwrap();
+    save(&mut files, &[1]);
+    files.data.write_block(2, &block(2)).unwrap();
+    files.data.sync().unwrap();
+    drop(files);
+
+    assert_eq!(blocks(&folder.open().unwrap()), [1]);
+}
+
+#[test]
+fn last_block_is_shorter_and_can_be_saved() {
+    let folder = TestFolder::new("last-block");
+    let mut files = folder.open().unwrap();
+    files.data.write_block(10, &[7; 5]).unwrap();
+    files.map.add(&[10]).unwrap();
+
+    let mut bytes = [0; 5];
+    files.data.read(10 * BLOCK_SIZE, &mut bytes).unwrap();
+    assert_eq!(bytes, [7; 5]);
+    assert_eq!(blocks(&folder.open().unwrap()), [10]);
+}
+
+#[test]
+#[should_panic(expected = "length of block 10")]
+fn block_with_a_wrong_length_is_refused() {
+    let folder = TestFolder::new("block-length");
+    let files = folder.open().unwrap();
+    let _ = files.data.write_block(10, &block(10));
+}
+
+#[test]
+#[should_panic(expected = "block 11 is in the image")]
+fn block_after_the_end_is_not_added() {
+    let folder = TestFolder::new("after-the-end");
+    let mut files = folder.open().unwrap();
+    let _ = files.map.add(&[11]);
+}
+
+#[test]
+fn data_file_has_the_full_size_but_uses_little_space() {
+    let folder = TestFolder::new("sparse");
+    let size = 1 << 40;
+    let mut files = folder.open_as(NAME, SOURCE, size).unwrap();
+    save(&mut files, &[9]);
+
+    let data = fs::metadata(folder.data()).unwrap();
+    assert_eq!(data.len(), size);
+    assert!(data.blocks() * 512 < 1024 * 1024, "{}", data.blocks());
+    assert_eq!(fs::metadata(folder.map()).unwrap().len(), 4096 + (2 << 20));
+}
+
+#[test]
+fn map_with_several_pages_keeps_blocks_of_every_page() {
+    let folder = TestFolder::new("several-pages");
+    let blocks_in_a_page = 4096 * 8;
+    let size = (3 * blocks_in_a_page + 1) * BLOCK_SIZE;
+    let mut files = folder.open_as(NAME, SOURCE, size).unwrap();
+    let numbers = [
+        0,
+        blocks_in_a_page - 1,
+        blocks_in_a_page,
+        2 * blocks_in_a_page + 9,
+        3 * blocks_in_a_page,
+    ];
+    files.map.add(&numbers[..3]).unwrap();
+    files.map.add(&numbers[3..]).unwrap();
+    drop(files);
+
+    let files = folder.open_as(NAME, SOURCE, size).unwrap();
+
+    assert_eq!(blocks(&files), numbers);
+}
+
+#[test]
+fn map_can_be_read_by_a_person() {
+    let folder = TestFolder::new("readable");
+    folder.open().unwrap();
+
+    let content = fs::read(folder.map()).unwrap();
+    let text = String::from_utf8_lossy(&content);
+    let lines: Vec<&str> = text.lines().take(5).collect();
+    assert_eq!(
+        lines,
+        [
+            "samtis map",
+            "version 1",
+            "block size 65536",
+            "image size 655365",
+            "source sftp://server/data/foo.img"
+        ]
+    );
+}
+
+#[test]
+fn empty_image_can_be_opened_again() {
+    let folder = TestFolder::new("empty");
+    for _ in 0..2 {
+        let files = folder.open_as(NAME, SOURCE, 0).unwrap();
+        assert_eq!(blocks(&files), []);
+    }
+}
+
+#[test]
+fn start_that_stopped_before_the_map_was_ready_is_repeated() {
+    let folder = TestFolder::new("stopped-start");
+    for prepared_size in [0, SIZE] {
+        fs::create_dir_all(folder.0.join("data")).unwrap();
+        let data = File::create(folder.data()).unwrap();
+        data.set_len(prepared_size).unwrap();
+        fs::write(folder.0.join("data/foo.img.map.new"), "half a header").unwrap();
+
+        assert_eq!(blocks(&folder.open().unwrap()), []);
+        fs::remove_dir_all(&folder.0).unwrap();
+    }
+}
+
+#[test]
+fn data_without_a_map_is_refused_and_kept() {
+    let folder = TestFolder::new("lost-map");
+    save(&mut folder.open().unwrap(), &[3]);
+    fs::remove_file(folder.map()).unwrap();
+    let before = fs::read(folder.data()).unwrap();
+
+    let message = folder.message();
+
+    assert!(message.contains("its map is missing"), "{message}");
+    assert!(fs::read(folder.data()).unwrap() == before);
+    assert!(!folder.map().exists());
+}
+
+#[test]
+fn empty_file_with_another_length_and_no_map_is_refused() {
+    let folder = TestFolder::new("foreign-file");
+    fs::create_dir_all(folder.0.join("data")).unwrap();
+    let data = File::create(folder.data()).unwrap();
+    data.set_len(SIZE + 1).unwrap();
+
+    let message = folder.message();
+
+    assert!(message.contains("its map is missing"), "{message}");
+}
+
+#[test]
+fn map_without_its_data_is_refused() {
+    let folder = TestFolder::new("lost-data");
+    folder.open().unwrap();
+    fs::remove_file(folder.data()).unwrap();
+
+    let message = folder.message();
+
+    assert!(message.contains("is missing, but its map"), "{message}");
+    assert!(!folder.data().exists());
+}
+
+#[test]
+fn files_with_a_wrong_length_are_refused() {
+    let folder = TestFolder::new("wrong-length");
+    folder.open().unwrap();
+    let map_size = HEADER_SIZE + 2;
+    for (path, right, wrong) in [
+        (folder.data(), SIZE, SIZE - 1),
+        (folder.map(), map_size, map_size - 1),
+        (folder.map(), map_size, map_size + 1),
+        (folder.map(), map_size, HEADER_SIZE - 1),
+        (folder.map(), map_size, 0),
+    ] {
+        let file = File::options().write(true).open(&path).unwrap();
+        let content = fs::read(&path).unwrap();
+        file.set_len(wrong).unwrap();
+
+        let message = folder.message();
+
+        let expected = format!("has {wrong} bytes instead of {right}");
+        assert!(message.contains(&expected), "{message}");
+        file.write_all_at(&content, 0).unwrap();
+        file.set_len(right).unwrap();
+    }
+    folder.open().unwrap();
+}
+
+#[test]
+fn map_of_another_image_is_refused() {
+    let folder = TestFolder::new("another-image");
+    folder.open().unwrap();
+
+    let refused = |source, size| {
+        let result = folder.open_as(NAME, source, size);
+        result.err().unwrap().to_string()
+    };
+    let size = refused(SOURCE, SIZE + 1);
+    let source = refused("sftp://other/foo.img", SIZE);
+
+    let expected = "it says \"image size 655365\", expected is \"image size 655366\"";
+    assert!(size.contains(expected), "{size}");
+    let expected = "it says \"source sftp://server/data/foo.img\", expected is \"source sftp://other/foo.img\"";
+    assert!(source.contains(expected), "{source}");
+}
+
+#[test]
+fn map_of_another_version_or_program_is_refused() {
+    let folder = TestFolder::new("another-version");
+    folder.open().unwrap();
+    let map = File::options().write(true).open(folder.map()).unwrap();
+
+    map.write_all_at(b"2", "samtis map\nversion ".len() as u64)
+        .unwrap();
+    let version = folder.message();
+    map.write_all_at(&[0; HEADER_SIZE as usize], 0).unwrap();
+    let program = folder.message();
+
+    let expected = "it says \"version 2\", expected is \"version 1\"";
+    assert!(version.contains(expected), "{version}");
+    let expected = "it says \"\", expected is \"samtis map\"";
+    assert!(program.contains(expected), "{program}");
+}
+
+#[test]
+fn folder_is_used_by_one_program_at_a_time() {
+    let folder = TestFolder::new("locked");
+    let first = Folder::open(&folder.0).unwrap();
+
+    let second = Folder::open(&folder.0).err().unwrap().to_string();
+    drop(first);
+
+    assert!(second.contains("maybe another samtis uses it"), "{second}");
+    Folder::open(&folder.0).unwrap();
+}
+
+#[test]
+fn several_images_share_a_folder_but_not_a_name() {
+    let folder = TestFolder::new("several-images");
+    let mut opened = Folder::open(&folder.0).unwrap();
+    let mut disk_c = opened.open_image("disk_C.img", "a", SIZE).unwrap();
+    let disk_d = opened.open_image("disk_D.img", "b", SIZE).unwrap();
+    save(&mut disk_c, &[4]);
+
+    let again = opened.open_image("disk_C.img", "c", SIZE).err().unwrap();
+
+    assert_eq!((blocks(&disk_c), blocks(&disk_d)), (vec![4], vec![]));
+    assert_eq!(again.to_string(), "two images are called \"disk_C.img\"");
+}
+
+#[test]
+fn name_that_leaves_the_folder_is_refused() {
+    let folder = TestFolder::new("names");
+    for name in ["", ".", "..", "../foo", "a/b", "/foo", "foo/"] {
+        let message = folder.open_as(name, SOURCE, SIZE).err().unwrap();
+        assert_eq!(message.to_string(), format!("{name:?} is not a file name"));
+    }
+}
+
+#[test]
+fn address_that_does_not_fit_into_the_map_is_refused() {
+    let folder = TestFolder::new("long-address");
+    let rest = "samtis map\nversion 1\nblock size 65536\nimage size 655365\nsource \n".len();
+    let longest = "a".repeat(HEADER_SIZE as usize - rest);
+
+    let too_long = folder.open_as(NAME, &format!("{longest}a"), SIZE).err();
+    folder.open_as(NAME, &longest, SIZE).unwrap();
+    folder.open_as(NAME, &longest, SIZE).unwrap();
+
+    let message = too_long.unwrap().to_string();
+    assert!(message.ends_with("is too long"), "{message}");
+}
+
+#[test]
+fn errors_of_the_system_name_the_file() {
+    let folder = TestFolder::new("system-errors");
+    let data = folder.0.join("data");
+    fs::create_dir_all(folder.data()).unwrap();
+    let data_is_a_folder = folder.message();
+    folder_as_file(&folder.data(), &data.join("foo.img.map.new"));
+    let new_map_is_a_folder = folder.message();
+    folder_as_file(&data.join("foo.img.map.new"), &folder.map());
+    let map_is_a_folder = folder.message();
+    fs::remove_dir_all(&folder.0).unwrap();
+    folder.open().unwrap();
+    fs::remove_file(folder.data()).unwrap();
+    fs::create_dir(folder.data()).unwrap();
+    let known_data_is_a_folder = folder.message();
+    fs::remove_dir_all(&data).unwrap();
+    fs::write(&data, "").unwrap();
+    let no_folder = folder.message();
+
+    for (message, file) in [
+        (data_is_a_folder, "data/foo.img.partial"),
+        (new_map_is_a_folder, "data/foo.img.map.new"),
+        (map_is_a_folder, "data/foo.img.map"),
+        (known_data_is_a_folder, "data/foo.img.partial"),
+        (no_folder, "data"),
+    ] {
+        assert!(message.contains(&format!("{file}\": ")), "{message}");
+        assert!(message.contains("os error"), "{message}");
+    }
+}
+
+fn folder_as_file(old: &Path, new: &Path) {
+    fs::remove_dir(old).unwrap();
+    fs::create_dir(new).unwrap();
+}

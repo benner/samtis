@@ -1,0 +1,9 @@
+[package]
+name = "samtis-store"
+description = "Keeps the blocks of SAMTIS images on disk"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+samtis-core = { path = "../samtis-core" }
