@@ -237,6 +237,11 @@ impl World {
             }
             Input::DataSynced(image) => self.images[image.0].disk.finish_sync(),
             Input::AddedToMap(image) => self.images[image.0].disk.finish_adding_to_map(),
+            Input::LineLost(image)
+            | Input::LineReady(image)
+            | Input::ConnectFailed(image)
+            | Input::ImageFailed(image)
+                if self.servers[image.0].connection == Connection::Failed => {}
             Input::LineLost(image) => {
                 self.servers[image.0].connection = Connection::Lost;
                 self.checker.line_lost(self.now, image)?;
@@ -270,11 +275,17 @@ impl World {
             }
             Connection::Ready | Connection::Silent => Input::LineLost(cut.image),
         };
-        self.close_connection(cut.image);
+        self.schedule.retain(|_, happening| match happening {
+            Happening::Input(
+                Input::ConnectFailed(image) | Input::LineReady(image) | Input::LineLost(image),
+            ) => *image != cut.image,
+            _ => true,
+        });
+        self.lose_answers(cut.image);
         Some(input)
     }
 
-    fn close_connection(&mut self, closed: ImageId) {
+    fn lose_answers(&mut self, closed: ImageId) {
         let is_late = |_: &(Duration, u64), happening: &mut Happening| {
             answered_block(happening).is_some_and(|block| block.image == closed)
         };
@@ -283,12 +294,6 @@ impl World {
             .extract_if(.., is_late)
             .map(|(_, answer)| answer)
             .collect();
-        self.schedule.retain(|_, happening| match happening {
-            Happening::Input(
-                Input::ConnectFailed(image) | Input::LineReady(image) | Input::LineLost(image),
-            ) => *image != closed,
-            _ => true,
-        });
         for answer in late_answers {
             if self.random.number(0..=3) == 0 {
                 let arrived = self.now + self.random.microseconds(0..=LONGEST_LATENESS);
@@ -455,7 +460,7 @@ impl World {
                     }
                 }
                 Some(Happening::Failure(image)) => {
-                    self.close_connection(image);
+                    self.lose_answers(image);
                     self.give(Input::ImageFailed(image), program)?;
                 }
                 Some(Happening::DelayChange(change)) => {

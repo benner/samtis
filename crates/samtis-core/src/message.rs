@@ -106,6 +106,7 @@ pub enum EventKind {
         pause: Duration,
     },
     LateBlockIgnored(Block),
+    LateLineMessageIgnored(ImageId),
     BlockRejected {
         block: Block,
         attempt: u32,

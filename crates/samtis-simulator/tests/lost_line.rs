@@ -522,3 +522,63 @@ fn wrong_and_missing_events_about_the_line_are_found() {
         assert_eq!(hidden, Problem::EventMissing(missing.unwrap()));
     }
 }
+
+struct Listener {
+    core: Core,
+    late: Vec<Input>,
+}
+
+impl Program for Listener {
+    fn start(&mut self, image_sizes: &[u64], saved: Vec<Block>) {
+        self.core.start(image_sizes, saved);
+    }
+
+    fn handle(&mut self, now: Duration, input: Input) -> Step {
+        let step = self.core.handle(now, input);
+        let is_late = |event: &Event| matches!(event.kind, EventKind::LateLineMessageIgnored(_));
+        self.late
+            .extend(step.events.iter().any(is_late).then_some(input));
+        step
+    }
+}
+
+fn late_messages(conditions: &Conditions) -> Vec<Input> {
+    let (core, late) = (Core::new(&[]), Vec::new());
+    let mut listener = Listener { core, late };
+    run_in(conditions, 1, &mut listener).unwrap();
+    listener.late
+}
+
+#[test]
+fn every_message_about_the_line_can_arrive_after_the_image_failed() {
+    let failing_at = |at: &[Duration], conditions: Conditions| Conditions {
+        failures: at.iter().map(|&at| (at, DISK_C)).collect(),
+        ..conditions
+    };
+    let while_connecting = [milliseconds(1_520)];
+    let mut silent = conditions(&[(500, 0)]);
+    silent.cuts[0].is_silent = true;
+    let report = run_in(&silent, 1, &mut Core::new(&[])).unwrap();
+    let is_silent = |event: &&Event| matches!(event.kind, EventKind::LineSilent { .. });
+    let disconnected = report.events.iter().find(is_silent).unwrap().at;
+    let while_closing = [disconnected + Duration::from_micros(1)];
+    let twice = [milliseconds(600), milliseconds(700)];
+
+    for (late, conditions) in [
+        (
+            Input::ConnectFailed(DISK_C),
+            failing_at(&while_connecting, conditions(&[(500, 5_000)])),
+        ),
+        (
+            Input::LineReady(DISK_C),
+            failing_at(&while_connecting, conditions(&[(500, 0)])),
+        ),
+        (Input::LineLost(DISK_C), failing_at(&while_closing, silent)),
+        (
+            Input::ImageFailed(DISK_C),
+            failing_at(&twice, conditions(&[])),
+        ),
+    ] {
+        assert_eq!(late_messages(&conditions), [late]);
+    }
+}

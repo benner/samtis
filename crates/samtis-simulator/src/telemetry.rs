@@ -126,6 +126,14 @@ impl Telemetry {
                         map: now - save.synced,
                     })
             }
+            Input::LineLost(image)
+            | Input::LineReady(image)
+            | Input::ConnectFailed(image)
+            | Input::ImageFailed(image)
+                if self.failed_images.contains(&image) =>
+            {
+                Some(EventKind::LateLineMessageIgnored(image))
+            }
             Input::LineLost(image) => Some(self.line_lost(now, image)),
             Input::ImageFailed(image) => {
                 self.lost_lines.remove(&image);
@@ -298,6 +306,7 @@ impl Telemetry {
             | EventKind::BlockWritten(_)
             | EventKind::LineLost { .. }
             | EventKind::LateBlockIgnored(_)
+            | EventKind::LateLineMessageIgnored(_)
             | EventKind::BlockRejected { .. }
             | EventKind::BlockUnreadable(_)
             | EventKind::ImageFailed { .. }

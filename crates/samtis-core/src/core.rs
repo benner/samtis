@@ -99,6 +99,14 @@ impl Core {
             Input::BlockWritten(block) => self.block_written(now, block, &mut step),
             Input::DataSynced(image) => self.images[image.0].saver.data_synced(now, &mut step),
             Input::AddedToMap(image) => self.images[image.0].saver.added_to_map(now, &mut step),
+            Input::LineLost(image)
+            | Input::LineReady(image)
+            | Input::ConnectFailed(image)
+            | Input::ImageFailed(image)
+                if self.images[image.0].has_failed =>
+            {
+                step.report(now, EventKind::LateLineMessageIgnored(image));
+            }
             Input::LineLost(image) => self.line_lost(now, image, &mut step),
             Input::ConnectFailed(image) => {
                 let lost_line = self.images[image.0].lost_line.as_mut();
@@ -285,7 +293,6 @@ impl Core {
 
     fn image_failed(&mut self, now: Duration, image: ImageId, step: &mut Step) {
         let state = &mut self.images[image.0];
-        assert!(!state.has_failed, "the image failed already");
         state.has_failed = true;
         state.lost_line = None;
         let blocks = self.drop_blocks_on_the_way(image);
