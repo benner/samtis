@@ -182,7 +182,14 @@ impl Core {
             if self.images[image.0].here.contains(block) {
                 continue;
             }
-            if let Some(pending_block) = self.pending_blocks.get_mut(&block) {
+            let pending_block = self.pending_blocks.get_mut(&block);
+            if pending_block
+                .as_ref()
+                .is_none_or(|pending_block| pending_block.readers.is_empty())
+            {
+                self.images[image.0].rejections.start_again(number);
+            }
+            if let Some(pending_block) = pending_block {
                 pending_block.readers.push(read);
                 match pending_block.stage {
                     Stage::WaitingForLine | Stage::WaitingForRetry | Stage::Fetching => {
@@ -649,4 +656,25 @@ impl Core {
 
 fn waiting(reads: &mut BTreeMap<ReadId, PendingRead>, read: ReadId) -> &mut PendingRead {
     reads.get_mut(&read).expect("the read is waiting")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::BLOCK_SIZE;
+
+    #[test]
+    fn background_goes_on_behind_the_last_request() {
+        let mut core = Core::new(&[100 * BLOCK_SIZE]);
+
+        let step = core.handle(Duration::ZERO, Input::StartBackground);
+
+        let counts = step.actions.iter().map(|action| match action {
+            Action::FetchInBackground { count, .. } => *count,
+            _ => 0,
+        });
+        let requested: u64 = counts.sum();
+        assert!(requested > 0);
+        assert_eq!(core.images[0].next_in_background, requested);
+    }
 }

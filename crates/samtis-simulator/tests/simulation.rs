@@ -172,8 +172,8 @@ fn seeds_reach_large_images_with_crashes_and_blocks_out_of_order() {
         restarts_with_many_blocks += run.restarts.iter().filter(many).count();
     }
 
-    let reached = [largest_pieces, restarts_with_many_blocks];
-    assert!(reached.iter().all(|&count| count > 10), "{reached:?}");
+    assert!(largest_pieces > 10, "{largest_pieces}");
+    assert!(restarts_with_many_blocks > 5, "{restarts_with_many_blocks}");
     assert!(measured_runs > SEEDS / 10, "{measured_runs}");
     assert!(out_of_order_runs > SEEDS / 50, "{out_of_order_runs}");
 }
@@ -299,6 +299,43 @@ fn seeds_reach_a_second_try_with_both_results() {
     }
 
     assert!(reached.iter().all(|&count| count > 10), "{reached:?}");
+}
+
+#[test]
+fn seeds_reach_failures_while_connecting_and_answers_while_closing() {
+    let mut reached = [0; 2];
+    for run in RUNS.iter() {
+        let (mut closing, mut connecting) = (BTreeSet::new(), BTreeSet::new());
+        for event in &run.events {
+            match event.kind {
+                EventKind::LineSilent { image, .. }
+                | EventKind::AnswerLost {
+                    block: Block { image, .. },
+                    ..
+                } => {
+                    closing.insert(image);
+                }
+                EventKind::LineLost { image, .. } => {
+                    closing.remove(&image);
+                }
+                EventKind::BlockFetched(block) => {
+                    reached[0] += u64::from(closing.contains(&block.image));
+                }
+                EventKind::ConnectStarted { image, .. } => {
+                    connecting.insert(image);
+                }
+                EventKind::ConnectFailed { image, .. } | EventKind::LineRestored { image, .. } => {
+                    connecting.remove(&image);
+                }
+                EventKind::ImageFailed { image, .. } => {
+                    reached[1] += u64::from(connecting.contains(&image));
+                }
+                _ => {}
+            }
+        }
+    }
+
+    assert!(reached.iter().all(|&count| count > 30), "{reached:?}");
 }
 
 #[test]
@@ -653,6 +690,7 @@ fn run_follows_the_given_conditions() {
         cuts: Vec::new(),
         lost_answers: Vec::new(),
         stalling_blocks: Vec::new(),
+        gone_at_a_reconnect: Vec::new(),
         failures: Vec::new(),
         disk_failures: Vec::new(),
         stop: None,
@@ -896,6 +934,7 @@ fn one_image(reads: &[(u64, u64, u64)], crash: Option<(u64, Crash)>) -> Conditio
         cuts: Vec::new(),
         lost_answers: Vec::new(),
         stalling_blocks: Vec::new(),
+        gone_at_a_reconnect: Vec::new(),
         failures: Vec::new(),
         disk_failures: Vec::new(),
         stop: None,

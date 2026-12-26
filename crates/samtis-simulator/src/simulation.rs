@@ -66,7 +66,10 @@ struct Server {
 
 impl Server {
     fn has_line(&self) -> bool {
-        matches!(self.connection, Connection::Ready | Connection::Stalled)
+        matches!(
+            self.connection,
+            Connection::Ready | Connection::Silent | Connection::Stalled
+        )
     }
 }
 
@@ -111,6 +114,8 @@ struct World {
     bad_answers: BTreeMap<Block, u32>,
     lost_answers: BTreeSet<Block>,
     stalls: BTreeMap<Block, u32>,
+    gone_at_a_reconnect: BTreeSet<ImageId>,
+    withheld: BTreeSet<Block>,
     is_stopping: bool,
     report: Report,
 }
@@ -156,6 +161,8 @@ impl World {
                 .collect(),
             lost_answers: conditions.lost_answers.iter().copied().collect(),
             stalls: conditions.stalling_blocks.iter().copied().collect(),
+            gone_at_a_reconnect: conditions.gone_at_a_reconnect.iter().copied().collect(),
+            withheld: BTreeSet::new(),
             is_stopping: false,
             report: Report::default(),
         };
@@ -196,7 +203,11 @@ impl World {
 
     fn deliver(&mut self, block: Block) {
         let server = &mut self.servers[block.image.0];
+        if server.connection == Connection::Stalled {
+            return;
+        }
         if server.connection != Connection::Ready || self.lost_answers.remove(&block) {
+            self.withheld.insert(block);
             return;
         }
         if let Some(left) = self.stalls.get_mut(&block)
@@ -287,6 +298,7 @@ impl World {
                 if self.servers[image.0].connection == Connection::Failed => {}
             Input::LineLost(image) => {
                 self.servers[image.0].connection = Connection::Lost;
+                self.withheld.retain(|block| block.image != image);
                 self.checker.line_lost(self.now, image)?;
                 if let Some(block) = self.telemetry.take_suspect()
                     && let Some(attempt) = self.checker.block_suspected(self.now, block)
@@ -323,9 +335,12 @@ impl World {
             Connection::Connecting => Input::ConnectFailed(cut.image),
             Connection::Ready if cut.is_silent => {
                 server.connection = Connection::Silent;
-                self.schedule.retain(|_, happening| {
-                    answered_block(happening).is_none_or(|block| block.image != cut.image)
-                });
+                let is_of_image = |_: &(Duration, u64), happening: &mut Happening| {
+                    answered_block(happening).is_some_and(|block| block.image == cut.image)
+                };
+                let answers = self.schedule.extract_if(.., is_of_image);
+                let blocks = answers.filter_map(|(_, answer)| answered_block(&answer));
+                self.withheld.extend(blocks);
                 return None;
             }
             Connection::Ready | Connection::Silent | Connection::Stalled => {
@@ -342,7 +357,20 @@ impl World {
         Some(input)
     }
 
+    fn wake_up(&mut self, image: ImageId, closed: Duration) {
+        let of_image = |block: &Block| block.image == image;
+        let withheld: Vec<Block> = self.withheld.extract_if(.., of_image).collect();
+        for block in withheld {
+            if self.random.number(0..=3) == 0 {
+                let until_closed = (closed - self.now).as_micros() as u64;
+                let arrived = self.now + self.random.microseconds(0..=until_closed);
+                self.schedule(arrived, Input::BlockFetched(block));
+            }
+        }
+    }
+
     fn lose_answers(&mut self, closed: ImageId) {
+        self.withheld.retain(|block| block.image != closed);
         let is_late = |_: &(Duration, u64), happening: &mut Happening| {
             answered_block(happening).is_some_and(|block| block.image == closed)
         };
@@ -367,6 +395,10 @@ impl World {
         server.connection = Connection::Connecting;
         let finished = self.now + server.delay;
         let is_away = finished < server.away_until;
+        if !is_away && self.gone_at_a_reconnect.contains(&image) {
+            self.schedule_happening(finished, Happening::Failure(image));
+            return Ok(());
+        }
         let result = [Input::LineReady(image), Input::ConnectFailed(image)][usize::from(is_away)];
         self.schedule(finished, result);
         Ok(())
@@ -396,6 +428,7 @@ impl World {
                     | Happening::Input(Input::ReadArrived { .. })
             )
         });
+        self.withheld.clear();
         self.line.busy_until = self.now;
         self.disk.busy_until = self.now;
         self.report.restarts.push(Restart {
@@ -486,6 +519,7 @@ impl World {
                 Action::Connect(image) => self.connect(image)?,
                 Action::Disconnect(image) => {
                     let closed = self.now + self.random.microseconds(0..=LONGEST_LATENESS);
+                    self.wake_up(image, closed);
                     self.schedule(closed, Input::LineLost(image));
                 }
                 Action::WakeAt(time) => self.schedule(time.max(self.now), Input::Woke),
