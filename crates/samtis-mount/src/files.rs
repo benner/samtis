@@ -41,10 +41,10 @@ impl Files {
     }
 
     fn files(&self) -> impl Iterator<Item = (&str, FileAttr)> {
-        self.engine.images().map(|(image, name, size)| {
-            let inode = INodeNo(image.0 as u64 + FIRST_FILE);
-            let file = self.attributes(inode, FileType::RegularFile, 0o444, size);
-            (name, file)
+        self.engine.images().map(|image| {
+            let inode = INodeNo(image.id.0 as u64 + FIRST_FILE);
+            let file = self.attributes(inode, FileType::RegularFile, 0o444, image.size);
+            (image.name.as_str(), file)
         })
     }
 

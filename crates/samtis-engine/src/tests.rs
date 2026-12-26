@@ -252,6 +252,8 @@ fn saved_blocks_are_not_requested_again_after_a_restart() {
     assert_eq!(events.try_recv(), Err(TryRecvError::Disconnected));
 
     let (engine, events) = folder.start(source.named());
+    let blocks_at_start: Vec<u64> = engine.images().map(|image| image.blocks_at_start).collect();
+    assert_eq!(blocks_at_start, [2]);
     engine.start_background();
     wait_until_saved(&events, 18);
 
@@ -271,12 +273,11 @@ fn two_images_do_not_mix() {
     let sources = vec![local("C.img", &paths[0]), local("D.img", &paths[1])];
     let (engine, _events) = folder.start(sources);
 
-    let images: Vec<_> = engine.images().collect();
-    let expected = [
-        (ImageId(0), "C.img", 300_000),
-        (ImageId(1), "D.img", 200_000),
-    ];
-    assert_eq!(images, expected);
+    let images: Vec<_> = engine
+        .images()
+        .map(|image| (image.name.as_str(), image.size))
+        .collect();
+    assert_eq!(images, [("C.img", 300_000), ("D.img", 200_000)]);
     assert!(engine.read(ImageId(1), 0, 1_000_000).unwrap() == second);
     assert!(engine.read(ImageId(0), 0, 1_000_000).unwrap() == first);
 }

@@ -7,6 +7,6 @@ mod source;
 mod tests;
 mod worker;
 
-pub use engine::{Engine, StartError};
+pub use engine::{Engine, Image, StartError};
 pub use local_file::LocalFile;
 pub use source::{Answers, Line, NamedSource, Source};

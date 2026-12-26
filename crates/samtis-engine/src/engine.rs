@@ -31,10 +31,17 @@ impl Display for StartError {
 
 impl Error for StartError {}
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Image {
+    pub id: ImageId,
+    pub name: String,
+    pub size: u64,
+    pub blocks_at_start: u64,
+}
+
 struct SharedImage {
-    name: String,
+    image: Image,
     data: Arc<DataFile>,
-    size: u64,
 }
 
 pub struct Engine {
@@ -74,7 +81,9 @@ impl Engine {
             let files = folder.open_image(&name, &address, size);
             let files = files.map_err(StartError::Store)?;
             let numbers = files.map.blocks();
+            let already_saved = saved.len();
             saved.extend(numbers.map(|number| Block { image, number }));
+            let blocks_at_start = (saved.len() - already_saved) as u64;
             let (data, mut map) = (Arc::new(files.data), files.map);
             let written = data.clone();
             let (writer, writing) =
@@ -90,7 +99,13 @@ impl Engine {
                 }
             });
             workers.extend([writing, saving]);
-            images.push(SharedImage { name, data, size });
+            let image = Image {
+                id: image,
+                name,
+                size,
+                blocks_at_start,
+            };
+            images.push(SharedImage { image, data });
             states.push(ImageState {
                 source,
                 size,
@@ -100,7 +115,7 @@ impl Engine {
                 saver,
             });
         }
-        let sizes: Vec<u64> = images.iter().map(|image| image.size).collect();
+        let sizes: Vec<u64> = images.iter().map(|shared| shared.image.size).collect();
         let core = Core::resume(&sizes, saved);
         let mut event_loop = EventLoop::new(core, states, messages.clone(), listener);
         let failure = Arc::new(OnceLock::new());
@@ -124,14 +139,20 @@ impl Engine {
         let _ = self.messages.send(Message::StartBackground);
     }
 
-    pub fn images(&self) -> impl Iterator<Item = (ImageId, &str, u64)> {
-        let images = self.images.iter().enumerate();
-        images.map(|(position, image)| (ImageId(position), image.name.as_str(), image.size))
+    pub fn images(&self) -> impl Iterator<Item = &Image> {
+        self.images.iter().map(|shared| &shared.image)
+    }
+
+    pub fn failure(&self) -> Option<&str> {
+        self.failure.get().map(String::as_str)
     }
 
     pub fn read(&self, image: ImageId, offset: u64, length: u64) -> io::Result<Vec<u8>> {
-        let SharedImage { data, size, .. } = &self.images[image.0];
-        let length = length.min(size.saturating_sub(offset));
+        let SharedImage {
+            image: shared,
+            data,
+        } = &self.images[image.0];
+        let length = length.min(shared.size.saturating_sub(offset));
         let (reply, answer) = channel();
         let _ = self.messages.send(Message::Read {
             image,
@@ -149,9 +170,7 @@ impl Engine {
     }
 
     fn stopped(&self) -> io::Error {
-        let failure = self.failure.get();
-        let reason = failure.map_or("samtis has stopped", |error| error);
-        io::Error::other(reason)
+        io::Error::other(self.failure().unwrap_or("samtis has stopped"))
     }
 }
 
