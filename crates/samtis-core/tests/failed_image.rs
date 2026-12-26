@@ -89,9 +89,23 @@ fn block_that_already_arrived_is_written_and_saved() {
 }
 
 #[test]
-#[should_panic(expected = "the image failed already")]
-fn image_does_not_fail_twice() {
-    let mut core = Core::new(&[IMAGE_SIZE]);
-    core.handle(at(0), Input::ImageFailed(DISK_C));
-    core.handle(at(0), Input::ImageFailed(DISK_C));
+fn late_line_messages_are_ignored_and_reported() {
+    for late in [
+        Input::LineLost(DISK_C),
+        Input::LineReady(DISK_C),
+        Input::ConnectFailed(DISK_C),
+        Input::ImageFailed(DISK_C),
+    ] {
+        let mut core = Core::new(&[IMAGE_SIZE]);
+        core.handle(at(0), Input::ImageFailed(DISK_C));
+
+        let ignored = core.handle(at(1), late);
+        let missing = core.handle(at(2), read(1, 3, 1));
+        let woke = core.handle(at(100), Input::Woke);
+
+        assert_eq!(ignored.actions, []);
+        assert_eq!(kinds(&ignored), [EventKind::LateLineMessageIgnored(DISK_C)]);
+        assert_eq!(missing.actions, [Action::Fail(ReadId(1))]);
+        assert_eq!(woke, Step::default());
+    }
 }

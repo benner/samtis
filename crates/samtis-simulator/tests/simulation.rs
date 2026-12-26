@@ -180,7 +180,7 @@ fn seeds_reach_large_images_with_crashes_and_blocks_out_of_order() {
 
 #[test]
 fn seeds_reach_lost_lines_at_every_moment() {
-    let mut reached = [0; 9];
+    let mut reached = [0; 10];
     for run in RUNS.iter() {
         let mut lost = BTreeSet::new();
         for event in &run.events {
@@ -206,6 +206,7 @@ fn seeds_reach_lost_lines_at_every_moment() {
                 EventKind::ReadFailed { .. } => reached[6] += 1,
                 EventKind::LineSilent { .. } => reached[7] += 1,
                 EventKind::ImageFailed { .. } => reached[8] += 1,
+                EventKind::LateLineMessageIgnored(_) => reached[9] += 1,
                 _ => {}
             }
         }

@@ -142,6 +142,10 @@ impl Conditions {
             let image = ImageId(random.number(0..=image_count - 1) as usize);
             let at = random.microseconds(0..=end.as_micros() as u64);
             conditions.failures.push((at, image));
+            if random.number(0..=1) == 0 {
+                let again = at + random.microseconds(0..=500_000);
+                conditions.failures.push((again, image));
+            }
         }
         for _ in 0..random.number(0..=3) * random.number(0..=1) {
             let image = ImageId(random.number(0..=image_count - 1) as usize);
