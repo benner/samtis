@@ -1,5 +1,4 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
-use std::ops::ControlFlow;
 use std::sync::mpsc::{Receiver, Sender};
 use std::sync::{Arc, OnceLock};
 use std::thread;
@@ -81,20 +80,21 @@ impl EventLoop {
                 self.timers.pop_first();
                 self.inputs.push_back(Input::Woke);
             } else if let Ok(message) = waiting.recv_timeout(sleep) {
-                match self.input_of(message) {
-                    ControlFlow::Continue(input) => self.inputs.extend(input),
-                    ControlFlow::Break(()) => return,
-                }
+                let input = self.input_of(message);
+                self.inputs.extend(input);
             }
             while let Some(input) = self.inputs.pop_front() {
                 let step = self.core.handle(self.started.elapsed(), input);
                 self.follow(step);
             }
+            if self.core.has_stopped() {
+                return;
+            }
         }
     }
 
-    fn input_of(&mut self, message: Message) -> ControlFlow<(), Option<Input>> {
-        let input = match message {
+    fn input_of(&mut self, message: Message) -> Option<Input> {
+        match message {
             Message::Read {
                 image,
                 offset,
@@ -115,7 +115,7 @@ impl EventLoop {
             Message::Answer { block, line, bytes } => {
                 let image = &self.images[block.image.0];
                 if line != image.line_number {
-                    return ControlFlow::Continue(None);
+                    return None;
                 }
                 let length = image.length_of(block.number);
                 match bytes {
@@ -129,7 +129,7 @@ impl EventLoop {
             Message::LineLost { image, line } => {
                 let state = &mut self.images[image.0];
                 if line != state.line_number {
-                    return ControlFlow::Continue(None);
+                    return None;
                 }
                 let was_ready = state.line.is_some();
                 state.close_line();
@@ -161,9 +161,8 @@ impl EventLoop {
                 let _ = state.failure.set(error.to_string());
                 Some(Input::DiskFailed(image))
             }
-            Message::Stop => return ControlFlow::Break(()),
-        };
-        ControlFlow::Continue(input)
+            Message::Stop => Some(Input::Stop),
+        }
     }
 
     fn follow(&mut self, step: Step) {
@@ -280,7 +279,7 @@ mod tests {
         assert_eq!(event_loop.inputs, [Input::LineLost(image)]);
         for line in [0, 1] {
             let late = event_loop.input_of(Message::LineLost { image, line });
-            assert!(matches!(late, ControlFlow::Continue(None)));
+            assert_eq!(late, None);
         }
     }
 }

@@ -248,11 +248,12 @@ fn saved_blocks_are_not_requested_again_after_a_restart() {
     let source = TestSource::new(20, Behavior::Works);
     let (engine, events) = folder.start(source.named());
     engine.read(IMAGE, 5 * BLOCK_SIZE, 2 * BLOCK_SIZE).unwrap();
+    engine.stop();
     wait_until_saved(&events, 2);
-    drop(engine);
     let after_the_stop = events.try_iter().count();
     assert_eq!(after_the_stop, 0);
     assert_eq!(events.try_recv(), Err(TryRecvError::Disconnected));
+    drop(engine);
 
     let (engine, events) = folder.start(source.named());
     let blocks_at_start: Vec<u64> = engine.images().map(|image| image.blocks_at_start).collect();
@@ -406,7 +407,9 @@ fn local_file_that_became_shorter_gives_an_error_and_no_zeros() {
 fn download_some_blocks(folder: &TestFolder, source: NamedSource) {
     let (engine, events) = folder.start(vec![source]);
     engine.read(IMAGE, 5 * BLOCK_SIZE, 2 * BLOCK_SIZE).unwrap();
+    drop(engine);
     wait_until_saved(&events, 2);
+    assert_eq!(events.try_recv(), Err(TryRecvError::Disconnected));
 }
 
 #[test]

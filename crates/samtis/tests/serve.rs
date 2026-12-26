@@ -126,7 +126,12 @@ fn images_appear_are_copied_and_disappear_at_the_end() {
         program.wait_for("C.img: 100% is here");
 
         assert_eq!(program.stop(signal), (Some(0), String::new()));
-        assert_eq!(fs::read_dir(mount).unwrap().count(), 0);
+        assert_eq!(fs::read_dir(&mount).unwrap().count(), 0);
+
+        let mut again = Program::start(&mut command, mount);
+        let line = again.wait_for("% is here");
+        assert!(line.ends_with("C.img: 100% is here\n"), "{line}");
+        assert_eq!(again.stop(signal), (Some(0), String::new()));
     }
 }
 
