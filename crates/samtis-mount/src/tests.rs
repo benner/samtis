@@ -3,7 +3,8 @@ use std::fs::{self, File};
 use std::io::{self, ErrorKind};
 use std::os::unix::fs::{FileExt, MetadataExt};
 use std::path::{Path, PathBuf};
-use std::process;
+use std::process::{self, Command};
+use std::sync::mpsc::channel;
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
@@ -33,7 +34,7 @@ impl TestFolder {
     }
 
     fn mount(&self, sources: Vec<NamedSource>) -> Mount {
-        Mount::new(self.engine(sources), &self.mounted()).unwrap()
+        Mount::new(self.engine(sources), &self.mounted(), || {}).unwrap()
     }
 
     fn local(&self, name: &str, bytes: &[u8]) -> NamedSource {
@@ -262,6 +263,23 @@ fn unmount_reports_a_file_that_is_still_open() {
 }
 
 #[test]
+fn unmount_from_outside_is_reported() {
+    let folder = TestFolder::new("outside");
+    let engine = folder.engine(vec![folder.local("disk.img", b"data")]);
+    let (ended, end) = channel();
+    let at_the_end = move || ended.send(()).unwrap();
+    let mount = Mount::new(engine, &folder.mounted(), at_the_end).unwrap();
+    assert!(end.recv_timeout(Duration::from_millis(100)).is_err());
+
+    let mut unmount = Command::new("fusermount3");
+    let unmounted = unmount.arg("-u").arg(folder.mounted()).status().unwrap();
+
+    assert!(unmounted.success());
+    end.recv_timeout(Duration::from_secs(10)).unwrap();
+    mount.unmount().unwrap();
+}
+
+#[test]
 fn many_images_are_all_listed() {
     let folder = TestFolder::new("many");
     let expected: Vec<String> = (100..150)
@@ -280,8 +298,8 @@ fn only_an_empty_folder_is_used() {
     let engine = folder.engine(vec![folder.local("disk.img", b"data")]);
     fs::write(folder.mounted().join("file"), "mine").unwrap();
 
-    let not_empty = Mount::new(engine.clone(), &folder.mounted());
-    let missing = Mount::new(engine, &folder.0.join("missing"));
+    let not_empty = Mount::new(engine.clone(), &folder.mounted(), || {});
+    let missing = Mount::new(engine, &folder.0.join("missing"), || {});
 
     let error = |result: io::Result<Mount>| result.err().unwrap().kind();
     assert_eq!(error(not_empty), ErrorKind::DirectoryNotEmpty);

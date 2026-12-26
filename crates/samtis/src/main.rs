@@ -2,6 +2,7 @@ mod arguments;
 mod report;
 mod serve;
 
+use std::io::{self, Write};
 use std::process::ExitCode;
 
 use clap::Parser;
@@ -18,7 +19,7 @@ fn main() -> ExitCode {
     match serve::serve(&folder, &mount, &addresses) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            eprintln!("samtis: {error}");
+            let _ = writeln!(io::stderr(), "samtis: {error}");
             ExitCode::FAILURE
         }
     }

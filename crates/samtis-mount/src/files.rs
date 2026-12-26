@@ -24,15 +24,21 @@ pub(crate) struct Files {
     user: u32,
     group: u32,
     started: SystemTime,
+    at_the_end: Box<dyn Fn() + Send + Sync>,
 }
 
 impl Files {
-    pub(crate) fn new(engine: Arc<Engine>, folder: &Metadata) -> Self {
+    pub(crate) fn new(
+        engine: Arc<Engine>,
+        folder: &Metadata,
+        at_the_end: Box<dyn Fn() + Send + Sync>,
+    ) -> Self {
         Self {
             engine,
             user: folder.uid(),
             group: folder.gid(),
             started: SystemTime::now(),
+            at_the_end,
         }
     }
 
@@ -76,6 +82,10 @@ impl Filesystem for Files {
         Ok(())
     }
 
+    fn destroy(&self) {
+        (self.at_the_end)();
+    }
+
     fn lookup(&self, _: &Request, _: INodeNo, name: &OsStr, reply: ReplyEntry) {
         match self.files().find(|(file, _)| *file == name) {
             Some((_, file)) => reply.entry(&CACHE_TIME, &file, Generation(0)),
@@ -105,7 +115,7 @@ impl Filesystem for Files {
         reply: ReplyData,
     ) {
         let engine = self.engine.clone();
-        thread::spawn(move || {
+        let _is_started = thread::Builder::new().spawn(move || {
             let image = ImageId((inode.0 - FIRST_FILE) as usize);
             match engine.read(image, offset, size.into()) {
                 Ok(bytes) => reply.data(&bytes),

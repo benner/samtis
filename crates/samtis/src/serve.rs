@@ -1,6 +1,6 @@
 use std::error::Error;
 use std::fs;
-use std::io::ErrorKind;
+use std::io::{self, ErrorKind, Write};
 use std::path::Path;
 use std::process::Command;
 use std::sync::Arc;
@@ -19,6 +19,7 @@ enum Notice {
     Event(Event),
     EngineStopped,
     Signal,
+    Unmounted,
 }
 
 struct Listener(Sender<Notice>);
@@ -37,34 +38,33 @@ pub(crate) fn serve(
     let sources = addresses.iter().map(|address| source(address));
     let sources = sources.collect::<Result<Vec<_>, _>>()?;
     let (notices, received) = channel();
-    let mut signals = Signals::new([SIGHUP, SIGINT, SIGTERM])?;
-    let signal_notices = notices.clone();
-    thread::spawn(move || {
-        for _ in signals.forever() {
-            let _ = signal_notices.send(Notice::Signal);
-        }
-    });
     let at_mount = |error| format!("{}: {error}", mount.display());
     prepare_mount_folder(mount).map_err(at_mount)?;
-    let listener = Listener(notices);
+    let listener = Listener(notices.clone());
     let send_event = move |event| {
         let _ = listener.0.send(Notice::Event(event));
     };
     let engine = Arc::new(Engine::start(folder, sources, Box::new(send_event))?);
-    let mounted = Mount::new(engine.clone(), mount).map_err(at_mount)?;
+    listen_to_signals(notices.clone())?;
+    let at_the_end = move || {
+        let _ = notices.send(Notice::Unmounted);
+    };
+    let mounted = Mount::new(engine.clone(), mount, at_the_end).map_err(at_mount)?;
     let mut report = Report::new(engine.images());
     for line in report.start(mount) {
-        println!("{line}");
+        print(&line);
     }
     engine.start_background();
-    wait_for_the_end(&received, &engine, &mut report);
+    let end = wait_for_the_end(&received, &engine, &mut report);
     let unmounted = mounted.unmount().map_err(at_mount);
     engine.stop();
     let failures = engine.images().filter_map(|image| {
         let failure = engine.failure(image.id)?;
         Some(report.failed_disk(image.id, failure))
     });
-    let failures: Vec<String> = failures.collect();
+    let has_crashed = matches!(end, Notice::EngineStopped);
+    let crash = has_crashed.then_some("stopped because of an internal error".to_string());
+    let failures: Vec<String> = failures.chain(crash).collect();
     if failures.is_empty() {
         Ok(unmounted?)
     } else {
@@ -72,8 +72,34 @@ pub(crate) fn serve(
     }
 }
 
-fn wait_for_the_end(received: &Receiver<Notice>, engine: &Engine, report: &mut Report) {
-    while let Ok(Notice::Event(event)) = received.recv() {
+fn listen_to_signals(notices: Sender<Notice>) -> io::Result<()> {
+    let is_ignored = fs::read_to_string("/proc/self/status")?
+        .lines()
+        .filter_map(|line| line.strip_prefix("SigIgn:"))
+        .filter_map(|ignored| u64::from_str_radix(ignored.trim(), 16).ok())
+        .any(|ignored| ignored & 1 << (SIGHUP - 1) != 0);
+    let mut signals = Signals::new([SIGINT, SIGTERM])?;
+    if !is_ignored {
+        signals.handle().add_signal(SIGHUP)?;
+    }
+    thread::spawn(move || {
+        for _ in signals.forever() {
+            let _ = notices.send(Notice::Signal);
+        }
+    });
+    Ok(())
+}
+
+fn print(line: &str) {
+    let _ = writeln!(io::stdout(), "{line}");
+}
+
+fn wait_for_the_end(received: &Receiver<Notice>, engine: &Engine, report: &mut Report) -> Notice {
+    loop {
+        let event = match received.recv() {
+            Ok(Notice::Event(event)) => event,
+            end => return end.unwrap_or(Notice::EngineStopped),
+        };
         let line = match event.kind {
             EventKind::DiskFailed { image, .. } => {
                 let failure = engine.failure(image);
@@ -82,7 +108,7 @@ fn wait_for_the_end(received: &Receiver<Notice>, engine: &Engine, report: &mut R
             kind => report.line(&kind),
         };
         if let Some(line) = line {
-            println!("{line}");
+            print(&line);
         }
     }
 }
@@ -101,10 +127,13 @@ fn source(address: &str) -> Result<NamedSource, String> {
     })
 }
 
-fn prepare_mount_folder(mount: &Path) -> std::io::Result<()> {
+fn prepare_mount_folder(mount: &Path) -> io::Result<()> {
     let state = fs::metadata(mount).map_err(|error| error.kind());
     if state.is_err_and(|error| error == ErrorKind::NotConnected) {
-        Command::new("fusermount3").arg("-u").arg(mount).status()?;
+        Command::new("fusermount3")
+            .args(["-u", "-z"])
+            .arg(mount)
+            .status()?;
     }
     fs::create_dir_all(mount)
 }

@@ -482,14 +482,13 @@ fn path_that_is_not_text_is_refused() {
 fn start_names_the_source_or_file_that_does_not_work() {
     let folder = TestFolder::new("start-errors");
     let path = folder.write("disk", &[1; 5]);
-    let is_a_folder = folder.error(vec![local("a", &folder.0)]);
+    let is_a_folder = LocalFile::new(&folder.0).err().unwrap().to_string();
     let same_name = folder.error(vec![local("a", &path), local("a", &path)]);
     let gone = local("b", &path);
     fs::remove_file(&path).unwrap();
     let missing = folder.error(vec![gone]);
 
-    assert!(is_a_folder.starts_with("file:///"), "{is_a_folder}");
-    assert!(is_a_folder.ends_with(": is a directory"), "{is_a_folder}");
+    assert_eq!(is_a_folder, "neither a file nor a disk");
     assert_eq!(same_name, "two images are called \"a\"");
     assert!(
         missing.contains("start-errors/disk: No such file"),

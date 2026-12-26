@@ -1,8 +1,10 @@
 use std::env;
 use std::fs::{self, File};
-use std::io::{BufRead, BufReader, Read};
+use std::io::{self, BufRead, BufReader, Read};
 use std::path::PathBuf;
-use std::process::{self, Child, ChildStdout, Command, Output, Stdio};
+use std::process::{self, Child, Command, Output, Stdio};
+use std::thread;
+use std::time::Duration;
 
 const PROGRAM: &str = env!("CARGO_BIN_EXE_samtis");
 
@@ -56,14 +58,14 @@ impl Drop for TestFolder {
 
 struct Program {
     child: Child,
-    lines: BufReader<ChildStdout>,
+    lines: BufReader<Box<dyn Read>>,
     mount: PathBuf,
 }
 
 impl Program {
     fn start(command: &mut Command, mount: PathBuf) -> Self {
         let mut child = command.spawn().unwrap();
-        let lines = BufReader::new(child.stdout.take().unwrap());
+        let lines = BufReader::new(Box::new(child.stdout.take().unwrap()) as Box<dyn Read>);
         Self {
             child,
             lines,
@@ -82,10 +84,14 @@ impl Program {
     }
 
     fn stop(mut self, signal: &str) -> (Option<i32>, String) {
+        self.send(signal);
+        self.end()
+    }
+
+    fn send(&self, signal: &str) {
         let id = self.child.id().to_string();
         let sent = Command::new("kill").arg(signal).arg(id).status().unwrap();
         assert!(sent.success());
-        self.end()
     }
 
     fn end(&mut self) -> (Option<i32>, String) {
@@ -151,6 +157,72 @@ fn killed_program_can_be_started_again() {
 
     assert!(fs::read(other.join("disk.img")).unwrap() == content);
     assert_eq!(program.stop("-INT"), (Some(0), String::new()));
+}
+
+#[test]
+fn killed_program_can_be_started_again_while_a_file_is_open() {
+    let folder = TestFolder::new("killed-open");
+    let (address, content) = folder.image("disk.img", 3_000_000);
+    let mount = folder.images().join("mount");
+    let mut command = folder.command(&[&address]);
+    let mut program = Program::start(&mut command, PathBuf::from("/nowhere"));
+    program.wait_for("% is here");
+    let _open = File::open(folder.mounted("disk.img")).unwrap();
+    drop(program);
+
+    let mut program = Program::start(&mut command, mount);
+    program.wait_for("% is here");
+
+    assert!(fs::read(folder.mounted("disk.img")).unwrap() == content);
+    assert_eq!(program.stop("-INT"), (Some(0), String::new()));
+}
+
+#[test]
+fn closed_output_does_not_stop_anything() {
+    let folder = TestFolder::new("closed-output");
+    let (address, content) = folder.image("disk.img", 30_000_000);
+    let mount = folder.images().join("mount");
+    let mut program = Program::start(&mut folder.command(&[&address]), mount);
+    program.wait_for("disk.img: 0% is here");
+    let (closed, _) = io::pipe().unwrap();
+    program.lines = BufReader::new(Box::new(closed));
+
+    let is_equal = fs::read(folder.mounted("disk.img")).unwrap() == content;
+
+    assert!(is_equal);
+    assert_eq!(program.stop("-INT"), (Some(0), String::new()));
+}
+
+#[test]
+fn hangup_is_ignored_under_nohup() {
+    let folder = TestFolder::new("nohup");
+    let (address, _) = folder.image("disk.img", 100);
+    let mut command = Command::new("sh");
+    command.args(["-c", "trap '' HUP; exec \"$@\"", "sh", PROGRAM, "serve"]);
+    command.arg("--folder").arg(folder.images()).arg(&address);
+    command.stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut program = Program::start(&mut command, folder.images().join("mount"));
+    program.wait_for("% is here");
+
+    program.send("-HUP");
+    thread::sleep(Duration::from_millis(300));
+
+    assert_eq!(fs::read(folder.mounted("disk.img")).unwrap().len(), 100);
+    assert_eq!(program.stop("-INT"), (Some(0), String::new()));
+}
+
+#[test]
+fn unmount_from_outside_ends_the_program() {
+    let folder = TestFolder::new("outside");
+    let (address, _) = folder.image("disk.img", 100);
+    let mount = folder.images().join("mount");
+    let mut program = Program::start(&mut folder.command(&[&address]), mount.clone());
+    program.wait_for("% is here");
+
+    let unmount = Command::new("fusermount3").arg("-u").arg(mount).status();
+
+    assert!(unmount.unwrap().success());
+    assert_eq!(program.end(), (Some(0), String::new()));
 }
 
 #[test]
