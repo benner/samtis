@@ -3,9 +3,12 @@ use std::io::{self, ErrorKind};
 use std::os::unix::fs::{FileExt, MetadataExt};
 use std::path::Path;
 
+use rustix::fs::{FallocateFlags, fallocate};
 use samtis_core::BLOCK_SIZE;
 
 use crate::OpenError;
+
+static ZEROS: [u8; BLOCK_SIZE as usize] = [0; BLOCK_SIZE as usize];
 
 #[derive(Debug)]
 pub struct DataFile {
@@ -49,7 +52,15 @@ impl DataFile {
         let start = number * BLOCK_SIZE;
         let expected = BLOCK_SIZE.min(self.size - start);
         assert_eq!(bytes.len() as u64, expected, "length of block {number}");
+        if bytes == &ZEROS[..bytes.len()] && self.make_hole(start).is_ok() {
+            return Ok(());
+        }
         self.file.write_all_at(bytes, start)
+    }
+
+    fn make_hole(&self, start: u64) -> rustix::io::Result<()> {
+        let flags = FallocateFlags::PUNCH_HOLE.union(FallocateFlags::KEEP_SIZE);
+        fallocate(&self.file, flags, start, BLOCK_SIZE)
     }
 
     pub fn read(&self, offset: u64, bytes: &mut [u8]) -> io::Result<()> {
@@ -64,6 +75,17 @@ impl DataFile {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn zeros_are_written_where_holes_are_not_possible() {
+        let write_to = |device| {
+            let file = File::options().write(true).open(device).unwrap();
+            DataFile { file, size: 5 }.write_block(0, &[0; 5])
+        };
+
+        assert!(write_to("/dev/null").is_ok());
+        assert!(write_to("/dev/full").is_err());
+    }
 
     #[test]
     fn failed_sync_is_reported() {

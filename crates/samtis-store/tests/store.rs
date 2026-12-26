@@ -134,6 +134,74 @@ fn data_file_has_the_full_size_but_uses_little_space() {
     assert_eq!(fs::metadata(folder.map()).unwrap().len(), 4096 + (2 << 20));
 }
 
+fn used_space(path: &Path) -> u64 {
+    fs::metadata(path).unwrap().blocks() * 512
+}
+
+#[test]
+fn block_of_zeros_takes_no_space_and_is_here_after_a_restart() {
+    let folder = TestFolder::new("zeros");
+    let zeros = vec![0; BLOCK_SIZE as usize];
+    let mut files = folder.open().unwrap();
+    files.data.write_block(3, &zeros).unwrap();
+    files.data.write_block(10, &zeros[..5]).unwrap();
+    files.data.sync().unwrap();
+    files.map.add(&[3, 10]).unwrap();
+    drop(files);
+
+    let files = folder.open().unwrap();
+
+    let mut bytes = block(3);
+    files.data.read(3 * BLOCK_SIZE, &mut bytes).unwrap();
+    assert_eq!(blocks(&files), [3, 10]);
+    assert!(bytes == zeros);
+    assert_eq!(used_space(&folder.data()), 0);
+    assert_eq!(fs::metadata(folder.data()).unwrap().len(), SIZE);
+}
+
+#[test]
+fn zeros_replace_old_data_and_free_its_space() {
+    let folder = TestFolder::new("old-data");
+    let files = folder.open().unwrap();
+    for number in 2..=4 {
+        files.data.write_block(number, &block(number)).unwrap();
+    }
+    files.data.write_block(10, &[7; 5]).unwrap();
+    files.data.sync().unwrap();
+    let before = used_space(&folder.data());
+
+    let zeros = vec![0; BLOCK_SIZE as usize];
+    files.data.write_block(3, &zeros).unwrap();
+    files.data.write_block(10, &zeros[..5]).unwrap();
+    files.data.sync().unwrap();
+
+    let mut bytes = vec![1; 8 * BLOCK_SIZE as usize + 5];
+    files.data.read(2 * BLOCK_SIZE, &mut bytes).unwrap();
+    let expected = [
+        block(2),
+        zeros.clone(),
+        block(4),
+        zeros.repeat(5),
+        vec![0; 5],
+    ]
+    .concat();
+    assert!(bytes == expected);
+    assert!(before - used_space(&folder.data()) >= BLOCK_SIZE);
+}
+
+#[test]
+fn single_byte_that_is_not_zero_is_written() {
+    let folder = TestFolder::new("nearly-zeros");
+    let files = folder.open().unwrap();
+    let mut nearly_zeros = vec![0; BLOCK_SIZE as usize];
+    nearly_zeros[BLOCK_SIZE as usize - 1] = 1;
+    files.data.write_block(3, &nearly_zeros).unwrap();
+
+    let mut bytes = vec![0; BLOCK_SIZE as usize];
+    files.data.read(3 * BLOCK_SIZE, &mut bytes).unwrap();
+    assert!(bytes == nearly_zeros);
+}
+
 #[test]
 fn map_with_several_pages_keeps_blocks_of_every_page() {
     let folder = TestFolder::new("several-pages");
