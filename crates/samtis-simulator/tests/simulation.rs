@@ -302,6 +302,28 @@ fn seeds_reach_a_second_try_with_both_results() {
 }
 
 #[test]
+fn seeds_reach_blocks_that_stall_the_server() {
+    let mut reached = [0; 4];
+    for run in RUNS.iter() {
+        let mut suspected = BTreeSet::new();
+        for event in &run.events {
+            match event.kind {
+                EventKind::BlockSuspected { block, attempt } => {
+                    reached[attempt as usize - 1] += 1;
+                    suspected.insert(block);
+                }
+                EventKind::BlockFetched(block) => {
+                    reached[3] += u64::from(suspected.remove(&block));
+                }
+                _ => {}
+            }
+        }
+    }
+
+    assert!(reached.iter().all(|&count| count > 10), "{reached:?}");
+}
+
+#[test]
 fn seeds_reach_bad_answers_at_every_moment() {
     let mut reached = [0; 6];
     for run in RUNS.iter() {
@@ -630,6 +652,7 @@ fn run_follows_the_given_conditions() {
         crashes: vec![(Duration::from_secs(20), Crash::Kill)],
         cuts: Vec::new(),
         lost_answers: Vec::new(),
+        stalling_blocks: Vec::new(),
         failures: Vec::new(),
         disk_failures: Vec::new(),
         stop: None,
@@ -872,6 +895,7 @@ fn one_image(reads: &[(u64, u64, u64)], crash: Option<(u64, Crash)>) -> Conditio
         crashes: crashes.collect(),
         cuts: Vec::new(),
         lost_answers: Vec::new(),
+        stalling_blocks: Vec::new(),
         failures: Vec::new(),
         disk_failures: Vec::new(),
         stop: None,

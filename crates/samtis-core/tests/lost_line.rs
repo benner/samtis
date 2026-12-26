@@ -250,7 +250,7 @@ fn pauses_grow_when_the_line_drops_right_after_every_connect() {
             pause
         })
         .collect();
-    core.handle(now, Input::BlockFetched(in_c(0)));
+    core.handle(now, Input::BlockFetched(in_c(5)));
     pauses.push(pause_after(&core.handle(now, Input::LineLost(DISK_C)), now));
 
     assert_eq!(pauses, [1, 2, 4, 8, 16, 32, 60, 60, 1]);

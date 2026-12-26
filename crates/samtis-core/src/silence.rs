@@ -9,6 +9,7 @@ pub(crate) struct Silence {
     on_the_way: BTreeSet<(Duration, u64)>,
     since: Duration,
     newest_answered: Duration,
+    has_answer: bool,
     check_at: Option<Duration>,
     is_disconnecting: bool,
 }
@@ -27,7 +28,13 @@ impl Silence {
     pub(crate) fn block_arrived(&mut self, now: Duration, requested: Duration, number: u64) {
         self.on_the_way.remove(&(requested, number));
         self.newest_answered = self.newest_answered.max(requested);
+        self.has_answer = true;
         self.since = now;
+    }
+
+    pub(crate) fn oldest_without_any_answer(&self) -> Option<u64> {
+        let oldest = self.on_the_way.first().filter(|_| !self.has_answer);
+        oldest.map(|&(_, number)| number)
     }
 
     pub(crate) fn check_if_due(&mut self, now: Duration, image: ImageId, step: &mut Step) {

@@ -36,6 +36,7 @@ fn conditions(cuts: &[(u64, u64)]) -> Conditions {
         crashes: Vec::new(),
         cuts: cuts.collect(),
         lost_answers: Vec::new(),
+        stalling_blocks: Vec::new(),
         failures: Vec::new(),
         disk_failures: Vec::new(),
         stop: None,
@@ -617,6 +618,40 @@ fn read_whose_answer_got_lost_is_answered_by_a_new_line() {
     assert!(!kinds(&report).any(|kind| is_failed(&kind)));
     assert!(waited > Duration::from_secs(30), "{waited:?}");
     assert!(waited < Duration::from_secs(33), "{waited:?}");
+}
+
+#[test]
+fn only_the_block_that_stalls_the_server_stays_missing() {
+    for (stalls, tries, is_missing) in [(2, 1, false), (5, 3, false), (100, 6, true)] {
+        let stalling = Block {
+            image: DISK_C,
+            number: 50,
+        };
+        let conditions = Conditions {
+            stalling_blocks: vec![(stalling, stalls)],
+            ..conditions(&[])
+        };
+        let report = run_in(&conditions, 1, &mut Core::new(&[])).unwrap();
+
+        let fetched: BTreeSet<Block> = kinds(&report)
+            .filter_map(|kind| match kind {
+                EventKind::BlockFetched(block) => Some(block),
+                _ => None,
+            })
+            .collect();
+        let suspicions: Vec<Block> = kinds(&report)
+            .filter_map(|kind| match kind {
+                EventKind::BlockSuspected { block, .. } => Some(block),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(fetched.contains(&stalling), !is_missing);
+        assert_eq!(
+            fetched.len() as u64,
+            2 * BLOCK_COUNT - u64::from(is_missing)
+        );
+        assert_eq!(suspicions, vec![stalling; tries]);
+    }
 }
 
 #[test]

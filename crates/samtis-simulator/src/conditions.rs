@@ -61,6 +61,7 @@ pub struct Conditions {
     pub stop: Option<Duration>,
     pub bad_blocks: Vec<BadBlock>,
     pub lost_answers: Vec<Block>,
+    pub stalling_blocks: Vec<(Block, u32)>,
 }
 
 impl Conditions {
@@ -122,6 +123,7 @@ impl Conditions {
             stop: None,
             bad_blocks: Vec::new(),
             lost_answers: Vec::new(),
+            stalling_blocks: Vec::new(),
         };
         let mut at = Duration::ZERO;
         for _ in 0..random.number(1..=60) {
@@ -212,6 +214,14 @@ impl Conditions {
         }
         if random.number(0..=5) == 0 {
             conditions.stop = Some(random.microseconds(0..=end.as_micros() as u64));
+        }
+        if random.number(0..=5) == 0 {
+            let image = ImageId(random.number(0..=image_count - 1) as usize);
+            let block_count = conditions.image_sizes[image.0].div_ceil(BLOCK_SIZE);
+            let number = random.number(0..=block_count - 1);
+            let stalls = random.number(1..=7) as u32;
+            let block = Block { image, number };
+            conditions.stalling_blocks.push((block, stalls));
         }
         conditions
     }

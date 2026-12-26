@@ -369,6 +369,14 @@ impl Checker {
         self.background_not_written.remove(&block);
         let first_missing = &mut self.images[block.image.0].first_missing;
         *first_missing = block.number.min(*first_missing);
+        Ok(self.count_bad_try(now, block))
+    }
+
+    pub(crate) fn block_suspected(&mut self, now: Duration, block: Block) -> Option<u32> {
+        (!self.is_wanted(block)).then(|| self.count_bad_try(now, block))
+    }
+
+    fn count_bad_try(&mut self, now: Duration, block: Block) -> u32 {
         let bad_answers = self.bad_answers.entry(block).or_default();
         *bad_answers += 1;
         let attempt = *bad_answers;
@@ -383,7 +391,7 @@ impl Checker {
         } else if attempt > 1 {
             self.paused_until.insert(block, now + RETRY_PAUSE);
         }
-        Ok(attempt)
+        attempt
     }
 
     pub(crate) fn block_fetched(&mut self, now: Duration, block: Block) {
