@@ -15,6 +15,7 @@ pub(crate) struct Saver {
     waiting: Vec<Block>,
     waiting_since: Duration,
     running: Option<Save>,
+    is_stopping: bool,
 }
 
 impl Saver {
@@ -24,6 +25,7 @@ impl Saver {
             waiting: Vec::new(),
             waiting_since: Duration::ZERO,
             running: None,
+            is_stopping: false,
         }
     }
 
@@ -36,7 +38,16 @@ impl Saver {
         self.start_if_due(now, step);
     }
 
-    pub(crate) fn stop(&mut self) -> Vec<Block> {
+    pub(crate) fn save_at_once(&mut self, now: Duration, step: &mut Step) {
+        self.is_stopping = true;
+        self.start_if_due(now, step);
+    }
+
+    pub(crate) fn is_idle(&self) -> bool {
+        self.running.is_none() && self.waiting.is_empty()
+    }
+
+    pub(crate) fn give_up(&mut self) -> Vec<Block> {
         let running = self.running.take().map(|save| save.blocks);
         let mut not_saved = running.unwrap_or_default();
         not_saved.append(&mut self.waiting);
@@ -46,7 +57,7 @@ impl Saver {
     pub(crate) fn start_if_due(&mut self, now: Duration, step: &mut Step) {
         let full = self.waiting.len() as u64 * BLOCK_SIZE >= SAVE_SIZE;
         let old = now - self.waiting_since >= SAVE_INTERVAL;
-        if self.running.is_some() || self.waiting.is_empty() || !(full || old) {
+        if self.running.is_some() || self.waiting.is_empty() || !(full || old || self.is_stopping) {
             return;
         }
         let blocks = mem::take(&mut self.waiting);

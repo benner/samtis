@@ -3,7 +3,7 @@ use std::fmt::{self, Display, Formatter};
 use std::io;
 use std::path::Path;
 use std::sync::mpsc::{Sender, channel};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::thread::{self, JoinHandle};
 
 use samtis_core::{Block, Core, Event, ImageId};
@@ -55,7 +55,7 @@ struct SharedImage {
 pub struct Engine {
     messages: Sender<Message>,
     images: Vec<SharedImage>,
-    threads: Vec<JoinHandle<()>>,
+    threads: Mutex<Vec<JoinHandle<()>>>,
     _folder: Folder,
 }
 
@@ -143,13 +143,21 @@ impl Engine {
         Ok(Self {
             messages,
             images,
-            threads,
+            threads: Mutex::new(threads),
             _folder: folder,
         })
     }
 
     pub fn start_background(&self) {
         let _ = self.messages.send(Message::StartBackground);
+    }
+
+    pub fn stop(&self) {
+        let _ = self.messages.send(Message::Stop);
+        let threads = self.threads.lock();
+        for thread in threads.unwrap_or_else(PoisonError::into_inner).drain(..) {
+            let _ = thread.join();
+        }
     }
 
     pub fn images(&self) -> impl Iterator<Item = &Image> {
@@ -188,10 +196,7 @@ impl Engine {
 
 impl Drop for Engine {
     fn drop(&mut self) {
-        let _ = self.messages.send(Message::Stop);
-        for thread in self.threads.drain(..) {
-            let _ = thread.join();
-        }
+        self.stop();
     }
 }
 
@@ -260,7 +265,7 @@ mod tests {
         assert_eq!(engine.failure(fails), Some("the disk is full"));
         assert_eq!(engine.failure(works), None);
         assert_eq!(other.unwrap(), b"works");
-        engine.messages.send(Message::Stop).unwrap();
+        engine.stop();
         let stopped = engine.read(works, 0, 5).unwrap_err();
         assert_eq!(stopped.to_string(), "samtis has stopped");
     }

@@ -48,6 +48,7 @@ pub(crate) struct Telemetry {
     lost_lines: BTreeMap<ImageId, LostLine>,
     failed_images: BTreeSet<ImageId>,
     failed_disks: BTreeSet<ImageId>,
+    is_stopping: bool,
     silent_since: BTreeMap<ImageId, Duration>,
     newest_answered: BTreeMap<ImageId, Duration>,
     attempts_without_a_block: BTreeMap<ImageId, (Duration, u32)>,
@@ -155,7 +156,7 @@ impl Telemetry {
             | Input::LineReady(image)
             | Input::ConnectFailed(image)
             | Input::ImageFailed(image)
-                if self.failed_images.contains(&image) =>
+                if self.has_failed(image) =>
             {
                 Some(EventKind::LateLineMessageIgnored(image))
             }
@@ -189,6 +190,16 @@ impl Telemetry {
             Input::StartBackground => {
                 self.background_started = true;
                 None
+            }
+            Input::Stop => {
+                self.is_stopping = true;
+                self.lost_lines.clear();
+                let images: BTreeSet<ImageId> =
+                    self.requested.keys().map(|block| block.image).collect();
+                for image in images {
+                    self.drop_blocks_on_the_way(image);
+                }
+                Some(EventKind::Stopping)
             }
             Input::Woke => None,
         };
@@ -252,8 +263,12 @@ impl Telemetry {
         EventKind::LineLost { image, blocks }
     }
 
+    fn has_failed(&self, image: ImageId) -> bool {
+        self.is_stopping || self.failed_images.contains(&image)
+    }
+
     fn has_line(&self, image: ImageId) -> bool {
-        !self.lost_lines.contains_key(&image) && !self.failed_images.contains(&image)
+        !self.lost_lines.contains_key(&image) && !self.has_failed(image)
     }
 
     fn drop_blocks_on_the_way(&mut self, image: ImageId) -> u64 {
@@ -368,6 +383,7 @@ impl Telemetry {
             | EventKind::LateLineMessageIgnored(_)
             | EventKind::LateDiskMessageIgnored(_)
             | EventKind::DiskFailed { .. }
+            | EventKind::Stopping
             | EventKind::BlockRejected { .. }
             | EventKind::BlockUnreadable(_)
             | EventKind::ImageFailed { .. }

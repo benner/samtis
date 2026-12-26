@@ -59,6 +59,7 @@ pub(crate) fn serve(
     engine.start_background();
     wait_for_the_end(&received, &engine, &mut report);
     let unmounted = mounted.unmount().map_err(at_mount);
+    engine.stop();
     let failures = engine.images().filter_map(|image| {
         let failure = engine.failure(image.id)?;
         Some(report.failed_disk(image.id, failure))

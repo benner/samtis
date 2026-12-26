@@ -58,6 +58,7 @@ pub struct Conditions {
     pub cuts: Vec<Cut>,
     pub failures: Vec<(Duration, ImageId)>,
     pub disk_failures: Vec<(Duration, ImageId)>,
+    pub stop: Option<Duration>,
     pub bad_blocks: Vec<BadBlock>,
     pub lost_answers: Vec<Block>,
 }
@@ -118,6 +119,7 @@ impl Conditions {
             cuts: Vec::new(),
             failures: Vec::new(),
             disk_failures: Vec::new(),
+            stop: None,
             bad_blocks: Vec::new(),
             lost_answers: Vec::new(),
         };
@@ -207,6 +209,9 @@ impl Conditions {
                 let again = at + random.microseconds(0..=500_000);
                 conditions.disk_failures.push((again, image));
             }
+        }
+        if random.number(0..=5) == 0 {
+            conditions.stop = Some(random.microseconds(0..=end.as_micros() as u64));
         }
         conditions
     }
