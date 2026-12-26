@@ -96,6 +96,14 @@ impl Core {
             }
             Input::BlockFetched(block) => self.block_fetched(now, block, &mut step),
             Input::BlockRejected(block) => self.block_rejected(now, block, &mut step),
+            Input::BlockWritten(Block { image, .. })
+            | Input::DataSynced(image)
+            | Input::AddedToMap(image)
+            | Input::DiskFailed(image)
+                if self.images[image.0].disk_has_failed =>
+            {
+                step.report(now, EventKind::LateDiskMessageIgnored(image));
+            }
             Input::BlockWritten(block) => self.block_written(now, block, &mut step),
             Input::DataSynced(image) => self.images[image.0].saver.data_synced(now, &mut step),
             Input::AddedToMap(image) => self.images[image.0].saver.added_to_map(now, &mut step),
@@ -107,6 +115,7 @@ impl Core {
             {
                 step.report(now, EventKind::LateLineMessageIgnored(image));
             }
+            Input::DiskFailed(image) => self.disk_failed(now, image, &mut step),
             Input::LineLost(image) => self.line_lost(now, image, &mut step),
             Input::ConnectFailed(image) => {
                 let lost_line = self.images[image.0].lost_line.as_mut();
@@ -302,6 +311,35 @@ impl Core {
         let blocks = self.drop_blocks_on_the_way(image);
         step.report(now, EventKind::ImageFailed { image, blocks });
         self.fail_hopeless_reads(now, step);
+    }
+
+    fn disk_failed(&mut self, now: Duration, image: ImageId, step: &mut Step) {
+        let state = &mut self.images[image.0];
+        state.has_failed = true;
+        state.disk_has_failed = true;
+        state.lost_line = None;
+        state.silence = Silence::default();
+        let not_saved = state.saver.stop();
+        let mut blocks = not_saved.len() as u64;
+        for block in not_saved {
+            state.here.remove(block);
+        }
+        let mut background_blocks = 0;
+        self.pending_blocks.retain(|block, pending_block| {
+            if block.image != image {
+                return true;
+            }
+            blocks += u64::from(pending_block.stage == Stage::Writing);
+            background_blocks += u64::from(pending_block.in_background);
+            false
+        });
+        if let Some(background) = &mut self.background {
+            background.make_room(background_blocks);
+        }
+        step.report(now, EventKind::DiskFailed { image, blocks });
+        let is_of_image = |_: &ReadId, read: &mut PendingRead| read.image == image;
+        let failed_reads = self.pending_reads.extract_if(.., is_of_image).collect();
+        self.fail_reads(now, failed_reads, step);
     }
 
     fn drop_blocks_on_the_way(&mut self, image: ImageId) -> u64 {

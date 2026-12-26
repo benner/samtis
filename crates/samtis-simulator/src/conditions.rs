@@ -57,6 +57,7 @@ pub struct Conditions {
     pub crashes: Vec<(Duration, Crash)>,
     pub cuts: Vec<Cut>,
     pub failures: Vec<(Duration, ImageId)>,
+    pub disk_failures: Vec<(Duration, ImageId)>,
     pub bad_blocks: Vec<BadBlock>,
     pub lost_answers: Vec<Block>,
 }
@@ -116,6 +117,7 @@ impl Conditions {
             crashes: Vec::new(),
             cuts: Vec::new(),
             failures: Vec::new(),
+            disk_failures: Vec::new(),
             bad_blocks: Vec::new(),
             lost_answers: Vec::new(),
         };
@@ -196,6 +198,15 @@ impl Conditions {
         }
         if random.number(0..=3) == 0 {
             conditions.lose_an_answer_among_many_reads(random);
+        }
+        if random.number(0..=5) == 0 {
+            let image = ImageId(random.number(0..=image_count - 1) as usize);
+            let at = random.microseconds(0..=end.as_micros() as u64);
+            conditions.disk_failures.push((at, image));
+            if random.number(0..=1) == 0 {
+                let again = at + random.microseconds(0..=500_000);
+                conditions.disk_failures.push((again, image));
+            }
         }
         conditions
     }

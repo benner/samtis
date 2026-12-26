@@ -36,6 +36,13 @@ impl Saver {
         self.start_if_due(now, step);
     }
 
+    pub(crate) fn stop(&mut self) -> Vec<Block> {
+        let running = self.running.take().map(|save| save.blocks);
+        let mut not_saved = running.unwrap_or_default();
+        not_saved.append(&mut self.waiting);
+        not_saved
+    }
+
     pub(crate) fn start_if_due(&mut self, now: Duration, step: &mut Step) {
         let full = self.waiting.len() as u64 * BLOCK_SIZE >= SAVE_SIZE;
         let old = now - self.waiting_since >= SAVE_INTERVAL;

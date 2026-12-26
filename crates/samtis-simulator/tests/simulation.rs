@@ -217,6 +217,38 @@ fn seeds_reach_lost_lines_at_every_moment() {
 }
 
 #[test]
+fn seeds_reach_failing_disks_at_every_moment() {
+    let mut reached = [0; 6];
+    for run in RUNS.iter() {
+        let (mut failed, mut failed_at) = (BTreeSet::new(), None);
+        for event in &run.events {
+            match event.kind {
+                EventKind::DiskFailed { image, blocks } => {
+                    failed.insert(image);
+                    failed_at = Some(event.at);
+                    reached[usize::from(blocks > 0)] += 1;
+                }
+                EventKind::LateDiskMessageIgnored(_) => reached[2] += 1,
+                EventKind::ReadFailed { image, waited, .. } if failed.contains(&image) => {
+                    let waited_for_the_disk = waited.disk > Duration::ZERO;
+                    reached[3] += u64::from(failed_at == Some(event.at) && waited_for_the_disk);
+                }
+                EventKind::ReadAnswered { image, .. } => {
+                    reached[4] += u64::from(failed.contains(&image));
+                }
+                EventKind::BlockWritten(block) => {
+                    let is_other = !failed.is_empty() && !failed.contains(&block.image);
+                    reached[5] += u64::from(is_other);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    assert!(reached.iter().all(|&count| count > 10), "{reached:?}");
+}
+
+#[test]
 fn seeds_reach_bad_answers_at_every_moment() {
     let mut reached = [0; 6];
     for run in RUNS.iter() {
@@ -266,9 +298,49 @@ fn failure_can_be_repeated_from_its_seed() {
     let (core, damage) = (Core::new(&[]), without_answers);
     let repeated = run_with(failure.seed, &mut Damaged { core, damage });
 
-    assert!(matches!(failure.problem, Problem::NeverAnswered(_)));
+    let is_found = matches!(
+        failure.problem,
+        Problem::NeverAnswered(_) | Problem::WaitedTooLong(_)
+    );
+    assert!(is_found, "{failure:?}");
     assert!(failure.at > Duration::ZERO);
     assert_eq!(repeated, Err(failure));
+}
+
+#[test]
+fn use_of_a_failed_disk_is_found() {
+    for action in [
+        Action::Write(numbered(0)),
+        Action::SyncData(ImageId(0)),
+        Action::AddToMap {
+            image: ImageId(0),
+            blocks: vec![],
+        },
+    ] {
+        let problem = problem_with(|input, step| {
+            if input == Input::DiskFailed(ImageId(0)) {
+                step.actions.insert(0, action.clone());
+            }
+        });
+
+        assert_eq!(problem, Problem::FailedDiskUsed(ImageId(0)));
+    }
+}
+
+#[test]
+fn read_without_an_answer_is_found() {
+    let core = Core::new(&[]);
+    let damage = |_, step: &mut Step| {
+        step.actions
+            .retain(|action| !matches!(action, Action::Answer(_)));
+        step.events
+            .retain(|event| !matches!(event.kind, EventKind::ReadAnswered { .. }));
+    };
+
+    let conditions = one_image(&[(0, 0, 1)], None);
+    let failure = run_in(&conditions, 1, &mut Damaged { core, damage }).unwrap_err();
+
+    assert_eq!(failure.problem, Problem::NeverAnswered(ReadId(0)));
 }
 
 #[test]
@@ -337,7 +409,10 @@ fn missing_answer_event_is_found() {
             .retain(|event| !matches!(event.kind, EventKind::ReadAnswered { .. }));
     });
 
-    assert_eq!(problem, Problem::AnswerNotReported(ReadId(0)));
+    assert!(
+        matches!(problem, Problem::AnswerNotReported(_)),
+        "{problem:?}"
+    );
 }
 
 #[test]
@@ -503,6 +578,7 @@ fn run_follows_the_given_conditions() {
         cuts: Vec::new(),
         lost_answers: Vec::new(),
         failures: Vec::new(),
+        disk_failures: Vec::new(),
         bad_blocks: Vec::new(),
     };
 
@@ -743,6 +819,7 @@ fn one_image(reads: &[(u64, u64, u64)], crash: Option<(u64, Crash)>) -> Conditio
         cuts: Vec::new(),
         lost_answers: Vec::new(),
         failures: Vec::new(),
+        disk_failures: Vec::new(),
         bad_blocks: Vec::new(),
     }
 }

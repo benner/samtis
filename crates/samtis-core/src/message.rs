@@ -31,6 +31,7 @@ pub enum Input {
     LineReady(ImageId),
     ConnectFailed(ImageId),
     ImageFailed(ImageId),
+    DiskFailed(ImageId),
     Woke,
 }
 
@@ -93,6 +94,10 @@ pub enum EventKind {
         image: ImageId,
         blocks: u64,
     },
+    DiskFailed {
+        image: ImageId,
+        blocks: u64,
+    },
     LineSilent {
         image: ImageId,
         silent_for: Duration,
@@ -111,6 +116,7 @@ pub enum EventKind {
     },
     LateBlockIgnored(Block),
     LateLineMessageIgnored(ImageId),
+    LateDiskMessageIgnored(ImageId),
     BlockRejected {
         block: Block,
         attempt: u32,

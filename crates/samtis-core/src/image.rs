@@ -17,6 +17,7 @@ pub(crate) struct Image {
     pub(crate) next_in_background: u64,
     pub(crate) lost_line: Option<LostLine>,
     pub(crate) has_failed: bool,
+    pub(crate) disk_has_failed: bool,
     pub(crate) trust: Trust,
     pub(crate) silence: Silence,
 }
@@ -33,6 +34,7 @@ impl Image {
             next_in_background: 0,
             lost_line: None,
             has_failed: false,
+            disk_has_failed: false,
             trust: Trust::default(),
             silence: Silence::default(),
         }
