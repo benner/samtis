@@ -1,28 +1,30 @@
+use alloc::collections::BTreeSet;
+use core::ops::Range;
 use core::time::Duration;
 
 use crate::{Action, EventKind, ImageId, SILENCE_LIMIT, Step};
 
 #[derive(Default)]
 pub(crate) struct Silence {
-    blocks_on_the_way: u64,
+    on_the_way: BTreeSet<(Duration, u64)>,
     since: Duration,
     check_at: Option<Duration>,
     is_disconnecting: bool,
 }
 
 impl Silence {
-    pub(crate) fn blocks_requested(&mut self, now: Duration, count: u64, step: &mut Step) {
-        if self.blocks_on_the_way == 0 {
+    pub(crate) fn blocks_requested(&mut self, now: Duration, blocks: Range<u64>, step: &mut Step) {
+        if self.on_the_way.is_empty() {
             self.since = now;
         }
-        self.blocks_on_the_way += count;
+        self.on_the_way.extend(blocks.map(|number| (now, number)));
         if self.check_at.is_none() && !self.is_disconnecting {
             self.schedule_check(step);
         }
     }
 
-    pub(crate) fn block_arrived(&mut self, now: Duration) {
-        self.blocks_on_the_way -= 1;
+    pub(crate) fn block_arrived(&mut self, now: Duration, requested: Duration, number: u64) {
+        self.on_the_way.remove(&(requested, number));
         self.since = now;
     }
 
@@ -31,7 +33,7 @@ impl Silence {
             return;
         }
         self.check_at = None;
-        if self.blocks_on_the_way == 0 {
+        if self.on_the_way.is_empty() {
             return;
         }
         let silent_for = now - self.since;
