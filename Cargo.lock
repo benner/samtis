@@ -16,3 +16,10 @@ version = "0.1.0"
 dependencies = [
  "samtis-core",
 ]
+
+[[package]]
+name = "samtis-store"
+version = "0.1.0"
+dependencies = [
+ "samtis-core",
+]
