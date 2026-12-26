@@ -1,0 +1,411 @@
+use std::env;
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::process;
+use std::sync::mpsc::{Receiver, TryRecvError, channel};
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use crate::{Answers, Engine, Line, LocalFile, NamedSource, Source};
+use samtis_core::{BLOCK_SIZE, Event, EventKind, ImageId};
+
+const IMAGE: ImageId = ImageId(0);
+const PATIENCE: Duration = Duration::from_secs(20);
+
+struct TestFolder(PathBuf);
+
+impl TestFolder {
+    fn new(test: &str) -> Self {
+        let name = format!("samtis-{}-{test}", process::id());
+        let path = env::temp_dir().join(name);
+        fs::create_dir_all(&path).unwrap();
+        Self(path)
+    }
+
+    fn write(&self, name: &str, bytes: &[u8]) -> PathBuf {
+        let path = self.0.join(name);
+        fs::write(&path, bytes).unwrap();
+        path
+    }
+
+    fn images(&self) -> PathBuf {
+        self.0.join("images")
+    }
+
+    fn start(&self, sources: Vec<NamedSource>) -> (Engine, Receiver<Event>) {
+        let (events, received) = channel();
+        let listener = move |event| {
+            let _ = events.send(event);
+        };
+        let engine = Engine::start(&self.images(), sources, Box::new(listener)).unwrap();
+        (engine, received)
+    }
+
+    fn error(&self, sources: Vec<NamedSource>) -> String {
+        let result = Engine::start(&self.images(), sources, Box::new(|_| {}));
+        result.err().unwrap().to_string()
+    }
+}
+
+impl Drop for TestFolder {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn random(state: &mut u64) -> u64 {
+    *state = state
+        .wrapping_mul(6_364_136_223_846_793_005)
+        .wrapping_add(1);
+    *state >> 33
+}
+
+fn content(size: u64, seed: u64) -> Vec<u8> {
+    let mut state = seed;
+    let mut bytes: Vec<u8> = (0..size / 4 + 1)
+        .flat_map(|_| (random(&mut state) as u32).to_le_bytes())
+        .collect();
+    bytes.truncate(size as usize);
+    for block in bytes.chunks_mut(BLOCK_SIZE as usize).skip(3).step_by(5) {
+        block.fill(0);
+    }
+    bytes
+}
+
+fn local(name: &str, path: &Path) -> NamedSource {
+    NamedSource {
+        name: name.to_string(),
+        source: Box::new(LocalFile::new(path).unwrap()),
+    }
+}
+
+fn wait_for(events: &Receiver<Event>, count: usize, wanted: impl Fn(&EventKind) -> u64) {
+    let deadline = Instant::now() + PATIENCE;
+    let mut missing = count as u64;
+    while missing > 0 {
+        let left = deadline.saturating_duration_since(Instant::now());
+        missing -= wanted(&events.recv_timeout(left).unwrap().kind);
+    }
+}
+
+fn wait_until_saved(events: &Receiver<Event>, blocks: usize) {
+    wait_for(events, blocks, |kind| match kind {
+        EventKind::SaveFinished { blocks, .. } => *blocks,
+        _ => 0,
+    });
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Behavior {
+    Works,
+    Silent,
+    LosesTheLine,
+    AnswersTooLittle,
+    Fails,
+}
+
+struct Shared {
+    behavior: Behavior,
+    requested: Vec<u64>,
+    refused_connects: u32,
+    lines_lost_while_connecting: u32,
+    lines: Vec<Answers>,
+}
+
+#[derive(Clone)]
+struct TestSource {
+    bytes: Arc<Vec<u8>>,
+    shared: Arc<Mutex<Shared>>,
+}
+
+impl TestSource {
+    fn new(blocks: u64, behavior: Behavior) -> Self {
+        Self {
+            bytes: Arc::new(content(blocks * BLOCK_SIZE, 1)),
+            shared: Arc::new(Mutex::new(Shared {
+                behavior,
+                requested: Vec::new(),
+                refused_connects: 0,
+                lines_lost_while_connecting: 0,
+                lines: Vec::new(),
+            })),
+        }
+    }
+
+    fn named(&self) -> Vec<NamedSource> {
+        vec![NamedSource {
+            name: "test.img".to_string(),
+            source: Box::new(self.clone()),
+        }]
+    }
+
+    fn block(&self, number: u64) -> &[u8] {
+        let start = (number * BLOCK_SIZE) as usize;
+        &self.bytes[start..start + BLOCK_SIZE as usize]
+    }
+
+    fn set(&self, behavior: Behavior) {
+        self.shared.lock().unwrap().behavior = behavior;
+    }
+
+    fn requested(&self) -> Vec<u64> {
+        self.shared.lock().unwrap().requested.clone()
+    }
+}
+
+impl Source for TestSource {
+    fn address(&self) -> String {
+        "test://source".to_string()
+    }
+
+    fn size(&self) -> io::Result<u64> {
+        Ok(self.bytes.len() as u64)
+    }
+
+    fn connect(&self, answers: Answers) -> io::Result<Box<dyn Line>> {
+        let mut shared = self.shared.lock().unwrap();
+        let is_first = shared.lines.is_empty();
+        shared.lines.push(answers.clone());
+        if !is_first && shared.refused_connects > 0 {
+            shared.refused_connects -= 1;
+            return Err(io::ErrorKind::ConnectionRefused.into());
+        }
+        if !is_first && shared.lines_lost_while_connecting > 0 {
+            shared.lines_lost_while_connecting -= 1;
+            answers.line_lost();
+        }
+        let source = self.clone();
+        Ok(Box::new(TestLine { source, answers }))
+    }
+}
+
+struct TestLine {
+    source: TestSource,
+    answers: Answers,
+}
+
+impl Line for TestLine {
+    fn request(&mut self, block: u64) {
+        let mut shared = self.source.shared.lock().unwrap();
+        shared.requested.push(block);
+        let bytes = self.source.block(block);
+        match shared.behavior {
+            Behavior::Works => self.answers.answer(block, Ok(bytes.to_vec())),
+            Behavior::Silent => {}
+            Behavior::LosesTheLine => {
+                shared.behavior = Behavior::Works;
+                self.answers.line_lost();
+                self.answers.line_lost();
+            }
+            Behavior::AnswersTooLittle => self.answers.answer(block, Ok(bytes[1..].to_vec())),
+            Behavior::Fails => self
+                .answers
+                .answer(block, Err(io::Error::other("bad sector"))),
+        }
+    }
+}
+
+#[test]
+fn random_reads_during_the_download_are_right_and_the_copy_is_equal() {
+    let folder = TestFolder::new("random-reads");
+    let size = 50 * 1024 * 1024 + 123;
+    let original = content(size, 7);
+    let path = folder.write("disk.img", &original);
+    let (engine, events) = folder.start(vec![local("disk.img", &path)]);
+    engine.start_background();
+
+    thread::scope(|scope| {
+        for seed in 1..=4 {
+            let (engine, original) = (&engine, &original);
+            scope.spawn(move || {
+                let mut state = seed;
+                for _ in 0..250 {
+                    let offset = random(&mut state) % (size + 1_000);
+                    let length = random(&mut state) % 300_000;
+                    let bytes = engine.read(IMAGE, offset, length).unwrap();
+                    let start = offset.min(size) as usize;
+                    let end = (offset + length).min(size) as usize;
+                    assert!(bytes == original[start..end], "{offset} {length}");
+                }
+            });
+        }
+    });
+    wait_until_saved(&events, size.div_ceil(BLOCK_SIZE) as usize);
+
+    let copy = fs::read(folder.images().join("data/disk.img.partial")).unwrap();
+    assert!(copy == original);
+    assert!(fs::read(path).unwrap() == original);
+}
+
+#[test]
+fn saved_blocks_are_not_requested_again_after_a_restart() {
+    let folder = TestFolder::new("restart");
+    let source = TestSource::new(20, Behavior::Works);
+    let (engine, events) = folder.start(source.named());
+    engine.read(IMAGE, 5 * BLOCK_SIZE, 2 * BLOCK_SIZE).unwrap();
+    wait_until_saved(&events, 2);
+    drop(engine);
+    let after_the_stop = events.try_iter().count();
+    assert_eq!(after_the_stop, 0);
+    assert_eq!(events.try_recv(), Err(TryRecvError::Disconnected));
+
+    let (engine, events) = folder.start(source.named());
+    engine.start_background();
+    wait_until_saved(&events, 18);
+
+    let mut requested = source.requested();
+    assert_eq!(requested[..2], [5, 6]);
+    requested.sort_unstable();
+    assert_eq!(requested, (0..20).collect::<Vec<u64>>());
+    let bytes = engine.read(IMAGE, 0, u64::MAX).unwrap();
+    assert!(bytes == *source.bytes);
+}
+
+#[test]
+fn two_images_do_not_mix() {
+    let folder = TestFolder::new("two-images");
+    let (first, second) = (content(300_000, 1), content(200_000, 2));
+    let paths = [folder.write("C", &first), folder.write("D", &second)];
+    let sources = vec![local("C.img", &paths[0]), local("D.img", &paths[1])];
+    let (engine, _events) = folder.start(sources);
+
+    assert_eq!(engine.size(ImageId(0)), 300_000);
+    assert_eq!(engine.size(ImageId(1)), 200_000);
+    assert!(engine.read(ImageId(1), 0, 1_000_000).unwrap() == second);
+    assert!(engine.read(ImageId(0), 0, 1_000_000).unwrap() == first);
+}
+
+#[test]
+fn read_gets_its_data_after_the_line_was_lost() {
+    let source = TestSource::new(20, Behavior::LosesTheLine);
+    source.shared.lock().unwrap().refused_connects = 1;
+    check_second_connect(&source, "lost-line");
+}
+
+#[test]
+fn line_that_is_lost_while_connecting_counts_as_a_failed_connect() {
+    let source = TestSource::new(20, Behavior::LosesTheLine);
+    source.shared.lock().unwrap().lines_lost_while_connecting = 1;
+    check_second_connect(&source, "lost-while-connecting");
+}
+
+fn check_second_connect(source: &TestSource, test: &str) {
+    let folder = TestFolder::new(test);
+    let (engine, events) = folder.start(source.named());
+
+    let started = Instant::now();
+    let bytes = engine.read(IMAGE, 7 * BLOCK_SIZE, BLOCK_SIZE).unwrap();
+    let waited = started.elapsed();
+
+    assert!(bytes == source.block(7));
+    assert!(waited >= Duration::from_secs(3), "{waited:?}");
+    assert!(waited < Duration::from_secs(5), "{waited:?}");
+    wait_for(&events, 1, |kind| {
+        u64::from(matches!(kind, EventKind::ConnectFailed { .. }))
+    });
+}
+
+#[test]
+fn late_messages_of_a_closed_line_are_ignored() {
+    let folder = TestFolder::new("late-messages");
+    let source = TestSource::new(20, Behavior::LosesTheLine);
+    let (engine, _events) = folder.start(source.named());
+    engine.read(IMAGE, 0, BLOCK_SIZE).unwrap();
+    source.set(Behavior::Silent);
+
+    let bytes = thread::scope(|scope| {
+        let waiting = scope.spawn(|| engine.read(IMAGE, 7 * BLOCK_SIZE, BLOCK_SIZE));
+        while source.requested().last() != Some(&7) {
+            thread::sleep(Duration::from_millis(1));
+        }
+        let lines = source.shared.lock().unwrap().lines.clone();
+        let [old_line, line] = &lines[..] else {
+            panic!("{} lines", lines.len());
+        };
+        let wrong = vec![9; BLOCK_SIZE as usize];
+        old_line.answer(7, Ok(wrong));
+        old_line.line_lost();
+        source.set(Behavior::Works);
+        engine.read(IMAGE, 8 * BLOCK_SIZE, BLOCK_SIZE).unwrap();
+        assert!(!waiting.is_finished());
+        line.answer(7, Ok(source.block(7).to_vec()));
+        waiting.join().unwrap()
+    });
+
+    assert!(bytes.unwrap() == source.block(7));
+}
+
+#[test]
+fn bad_answers_are_tried_three_times_and_then_the_read_fails() {
+    for behavior in [Behavior::AnswersTooLittle, Behavior::Fails] {
+        let folder = TestFolder::new(&format!("bad-answers-{behavior:?}"));
+        let source = TestSource::new(20, behavior);
+        let (engine, _events) = folder.start(source.named());
+
+        let failed = engine.read(IMAGE, 7 * BLOCK_SIZE, 1);
+        source.set(Behavior::Works);
+        let works = engine.read(IMAGE, 7 * BLOCK_SIZE, 1);
+
+        let message = failed.unwrap_err().to_string();
+        assert_eq!(message, "the source does not deliver this data");
+        assert_eq!(source.requested(), [7; 4]);
+        assert_eq!(works.unwrap(), source.block(7)[..1]);
+    }
+}
+
+#[test]
+fn missing_block_does_not_hold_up_data_that_is_here() {
+    let folder = TestFolder::new("no-waiting");
+    let source = TestSource::new(20, Behavior::Works);
+    let (engine, _events) = folder.start(source.named());
+    engine.read(IMAGE, 0, BLOCK_SIZE).unwrap();
+    source.set(Behavior::Silent);
+
+    thread::scope(|scope| {
+        let waiting = scope.spawn(|| engine.read(IMAGE, 7 * BLOCK_SIZE, 1));
+        while source.requested().last() != Some(&7) {
+            thread::sleep(Duration::from_millis(1));
+        }
+        for _ in 0..100 {
+            assert!(engine.read(IMAGE, 0, BLOCK_SIZE).unwrap() == source.block(0));
+        }
+        assert!(!waiting.is_finished());
+        let line = source.shared.lock().unwrap().lines[0].clone();
+        line.answer(7, Ok(source.block(7).to_vec()));
+        assert_eq!(waiting.join().unwrap().unwrap(), source.block(7)[..1]);
+    });
+}
+
+#[test]
+fn local_file_that_became_shorter_gives_an_error_and_no_zeros() {
+    let folder = TestFolder::new("shorter-file");
+    let path = folder.write("disk", &content(10 * BLOCK_SIZE, 1));
+    let (engine, _events) = folder.start(vec![local("disk.img", &path)]);
+    let file = fs::File::options().write(true).open(&path).unwrap();
+    file.set_len(5 * BLOCK_SIZE).unwrap();
+
+    assert!(engine.read(IMAGE, 7 * BLOCK_SIZE, 1).is_err());
+    assert!(engine.read(IMAGE, 0, 1).is_ok());
+}
+
+#[test]
+fn start_names_the_source_or_file_that_does_not_work() {
+    let folder = TestFolder::new("start-errors");
+    let path = folder.write("disk", &[1; 5]);
+    let is_a_folder = folder.error(vec![local("a", &folder.0)]);
+    let same_name = folder.error(vec![local("a", &path), local("a", &path)]);
+    let gone = local("b", &path);
+    fs::remove_file(&path).unwrap();
+    let missing = folder.error(vec![gone]);
+
+    assert!(is_a_folder.starts_with("file:///"), "{is_a_folder}");
+    assert!(is_a_folder.ends_with(": is a directory"), "{is_a_folder}");
+    assert_eq!(same_name, "two images are called \"a\"");
+    assert!(
+        missing.contains("start-errors/disk: No such file"),
+        "{missing}"
+    );
+    assert!(LocalFile::new(&path).is_err());
+}
