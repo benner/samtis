@@ -310,6 +310,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "samtis-sftp"
+version = "0.1.0"
+dependencies = [
+ "samtis-core",
+ "samtis-engine",
+]
+
+[[package]]
 name = "samtis-simulator"
 version = "0.1.0"
 dependencies = [

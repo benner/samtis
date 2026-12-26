@@ -1,0 +1,10 @@
+[package]
+name = "samtis-sftp"
+description = "Reads SAMTIS images over ssh"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+samtis-core = { path = "../samtis-core" }
+samtis-engine = { path = "../samtis-engine" }

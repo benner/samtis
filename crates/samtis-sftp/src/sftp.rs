@@ -1,0 +1,117 @@
+use std::io::{self, ErrorKind};
+use std::os::unix::process::CommandExt;
+use std::process::{Child, Command, Stdio};
+use std::sync::{Mutex, PoisonError};
+use std::time::Duration;
+
+use samtis_engine::{Answers, Line, Source};
+
+use crate::address::Address;
+use crate::connection::Connection;
+
+const CONNECT_TIME_LIMIT: Duration = Duration::from_secs(60);
+const OPTIONS: [&str; 5] = [
+    "BatchMode=yes",
+    "ClearAllForwardings=yes",
+    "ConnectTimeout=15",
+    "ServerAliveInterval=5",
+    "ServerAliveCountMax=3",
+];
+
+pub struct Sftp {
+    text: String,
+    address: Address,
+    name: String,
+    pub(crate) program: Vec<String>,
+    opened: Mutex<Option<Connection>>,
+}
+
+impl Sftp {
+    pub fn new(address: &str) -> Option<Self> {
+        let text = address.to_string();
+        let address = Address::parse(address)?;
+        let name = address.file_name()?.to_string();
+        Some(Self {
+            text,
+            address,
+            name,
+            program: vec!["ssh".to_string()],
+            opened: Mutex::default(),
+        })
+    }
+
+    pub fn file_name(&self) -> &str {
+        &self.name
+    }
+
+    pub(crate) fn command(&self) -> Command {
+        let mut command = Command::new(&self.program[0]);
+        command.args(&self.program[1..]);
+        for option in OPTIONS {
+            command.args(["-o", option]);
+        }
+        if let Some(user) = &self.address.user {
+            command.args(["-l", user]);
+        }
+        if let Some(port) = self.address.port {
+            command.args(["-p", &port.to_string()]);
+        }
+        command.args(["-s", "--", &self.address.host, "sftp"]);
+        command
+    }
+
+    fn open(&self) -> io::Result<Connection> {
+        let mut process = self
+            .command()
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .process_group(0)
+            .spawn()
+            .map_err(|error| {
+                io::Error::new(error.kind(), format!("{}: {error}", self.program[0]))
+            })?;
+        let output = process.stdin.take().ok_or(ErrorKind::BrokenPipe)?;
+        let input = process.stdout.take().ok_or(ErrorKind::BrokenPipe)?;
+        Connection::open(
+            Box::new(input),
+            Box::new(output),
+            Box::new(Process(process)),
+            &self.address.path,
+            CONNECT_TIME_LIMIT,
+        )
+    }
+
+    fn take_opened(&self) -> Option<Connection> {
+        let opened = self.opened.lock();
+        opened.unwrap_or_else(PoisonError::into_inner).take()
+    }
+}
+
+impl Source for Sftp {
+    fn address(&self) -> String {
+        self.text.clone()
+    }
+
+    fn size(&self) -> io::Result<u64> {
+        let connection = self.open()?;
+        let size = connection.size();
+        let opened = self.opened.lock();
+        *opened.unwrap_or_else(PoisonError::into_inner) = Some(connection);
+        Ok(size)
+    }
+
+    fn connect(&self, answers: Answers) -> io::Result<Box<dyn Line>> {
+        let connection = self.take_opened().map_or_else(|| self.open(), Ok)?;
+        connection.start(answers);
+        Ok(Box::new(connection))
+    }
+}
+
+struct Process(Child);
+
+impl Drop for Process {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}

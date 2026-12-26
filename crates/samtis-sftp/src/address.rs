@@ -1,0 +1,64 @@
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Address {
+    pub(crate) user: Option<String>,
+    pub(crate) host: String,
+    pub(crate) port: Option<u16>,
+    pub(crate) path: String,
+}
+
+impl Address {
+    pub(crate) fn parse(address: &str) -> Option<Self> {
+        let (server, path) = address.strip_prefix("sftp://")?.split_once('/')?;
+        let (user, server) = match server.rsplit_once('@') {
+            Some((user, server)) => (Some(decode(user)?), server),
+            None => (None, server),
+        };
+        let (host, port) = match server.strip_prefix('[') {
+            Some(server) => {
+                let (host, port) = server.split_once(']')?;
+                (
+                    host,
+                    port.strip_prefix(':').or(port.is_empty().then_some("")),
+                )
+            }
+            None => server
+                .split_once(':')
+                .map_or((server, Some("")), |(host, port)| (host, Some(port))),
+        };
+        let port = match port? {
+            "" => None,
+            port => Some(port.parse().ok()?),
+        };
+        let is_name = |name: &str| !name.is_empty() && !name.starts_with('-');
+        let is_valid = is_name(host) && user.as_deref().is_none_or(is_name);
+        is_valid.then_some(Self {
+            user,
+            host: host.to_string(),
+            port,
+            path: format!("/{}", decode(path)?),
+        })
+    }
+
+    pub(crate) fn file_name(&self) -> Option<&str> {
+        let name = self.path.rsplit('/').next()?;
+        (!matches!(name, "" | "." | "..")).then_some(name)
+    }
+}
+
+fn decode(text: &str) -> Option<String> {
+    let mut bytes = Vec::new();
+    let mut rest = text.as_bytes();
+    while let Some((&byte, after)) = rest.split_first() {
+        rest = after;
+        if byte == b'%' {
+            let digits = std::str::from_utf8(rest.get(..2)?).ok()?;
+            let is_number = digits.bytes().all(|digit| digit.is_ascii_hexdigit());
+            let decoded = u8::from_str_radix(digits, 16).ok();
+            bytes.push(decoded.filter(|&byte| is_number && byte != 0)?);
+            rest = &rest[2..];
+        } else {
+            bytes.push(byte);
+        }
+    }
+    String::from_utf8(bytes).ok()
+}
