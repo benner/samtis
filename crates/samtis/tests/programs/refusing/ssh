@@ -1,0 +1,3 @@
+#!/bin/sh
+echo 'Permission denied (publickey).' >&2
+exit 255

@@ -1,7 +1,9 @@
 use std::io::{self, ErrorKind};
 use std::os::unix::process::CommandExt;
 use std::process::{Child, Command, Stdio};
+use std::sync::mpsc::{Receiver, channel};
 use std::sync::{Mutex, PoisonError};
+use std::thread;
 use std::time::Duration;
 
 use rustix::process::{Pid, Signal, kill_process_group};
@@ -9,8 +11,10 @@ use samtis_engine::{Answers, FirstSize, Line, Source};
 
 use crate::address::Address;
 use crate::connection::Connection;
+use crate::messages::forward;
 
 const CONNECT_TIME_LIMIT: Duration = Duration::from_secs(60);
+const LAST_MESSAGE_TIME_LIMIT: Duration = Duration::from_secs(1);
 const OPTIONS: [&str; 12] = [
     "BatchMode=yes",
     "ClearAllForwardings=yes",
@@ -75,6 +79,7 @@ impl Sftp {
             .command()
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
             .process_group(0)
             .spawn()
             .map_err(|error| {
@@ -82,10 +87,20 @@ impl Sftp {
             })?;
         let output = process.stdin.take().ok_or(ErrorKind::BrokenPipe)?;
         let input = process.stdout.take().ok_or(ErrorKind::BrokenPipe)?;
+        let errors = process.stderr.take().ok_or(ErrorKind::BrokenPipe)?;
+        let name = self.name.clone();
+        let (ended, messages_ended) = channel();
+        thread::spawn(move || {
+            forward(&name, errors, &mut io::stderr());
+            let _ = ended.send(());
+        });
         let connection = Connection::open(
             Box::new(input),
             Box::new(output),
-            Box::new(Process(process)),
+            Box::new(Process {
+                child: process,
+                messages_ended,
+            }),
             &self.address.path,
             CONNECT_TIME_LIMIT,
         )?;
@@ -119,11 +134,15 @@ impl Source for Sftp {
     }
 }
 
-struct Process(Child);
+struct Process {
+    child: Child,
+    messages_ended: Receiver<()>,
+}
 
 impl Drop for Process {
     fn drop(&mut self) {
-        let _ = kill_process_group(Pid::from_child(&self.0), Signal::KILL);
-        let _ = self.0.wait();
+        let _ = kill_process_group(Pid::from_child(&self.child), Signal::KILL);
+        let _ = self.child.wait();
+        let _ = self.messages_ended.recv_timeout(LAST_MESSAGE_TIME_LIMIT);
     }
 }

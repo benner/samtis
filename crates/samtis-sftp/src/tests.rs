@@ -14,6 +14,7 @@ use samtis_engine::{Answers, Engine, Line, NamedSource, OnLineLoss, Source};
 
 use crate::address::{Address, has_password};
 use crate::connection::Connection;
+use crate::messages::forward;
 use crate::protocol::{self, Answer, Request};
 use crate::sftp::Sftp;
 
@@ -192,6 +193,19 @@ fn text_of_the_server_cannot_control_the_terminal() {
 
     let expected = format!("the server answered:  [2J 2J{} (4)", "x".repeat(193));
     assert_eq!(error, expected);
+}
+
+#[test]
+fn messages_of_ssh_get_the_image_name() {
+    let input = "Welcome\r\n\x1b[31mred\n".to_string() + &"x".repeat(1500);
+    let mut output = Vec::new();
+
+    forward("disk.img", input.as_bytes(), &mut output);
+
+    let (long, rest) = ("x".repeat(1000), "x".repeat(500));
+    let expected =
+        format!("disk.img: Welcome\ndisk.img:  [31mred\ndisk.img: {long}\ndisk.img: {rest}\n");
+    assert_eq!(String::from_utf8(output).unwrap(), expected);
 }
 
 #[test]
