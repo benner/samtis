@@ -9,7 +9,7 @@ mod source;
 mod tests;
 mod worker;
 
-pub use engine::{Engine, Image, StartError};
+pub use engine::{Engine, Image, OnLineLoss, StartError};
 pub use event_loop::Listener;
 pub use first_size::FirstSize;
 pub use local_file::LocalFile;
