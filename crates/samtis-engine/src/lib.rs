@@ -1,6 +1,7 @@
 mod earlier_data;
 mod engine;
 mod event_loop;
+mod first_size;
 mod local_file;
 mod message;
 mod source;
@@ -9,5 +10,6 @@ mod tests;
 mod worker;
 
 pub use engine::{Engine, Image, StartError};
+pub use first_size::FirstSize;
 pub use local_file::LocalFile;
 pub use source::{Answers, Line, NamedSource, Source};

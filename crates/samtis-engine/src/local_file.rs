@@ -7,10 +7,12 @@ use std::thread;
 
 use samtis_core::BLOCK_SIZE;
 
+use crate::first_size::FirstSize;
 use crate::source::{Answers, Line, Source};
 
 pub struct LocalFile {
     path: String,
+    first_size: FirstSize,
 }
 
 impl LocalFile {
@@ -24,7 +26,8 @@ impl LocalFile {
             return Err(io::Error::new(ErrorKind::InvalidInput, error));
         }
         File::open(&path)?;
-        Ok(Self { path })
+        let first_size = FirstSize::default();
+        Ok(Self { path, first_size })
     }
 }
 
@@ -34,7 +37,8 @@ impl Source for LocalFile {
     }
 
     fn size(&self) -> io::Result<u64> {
-        File::open(&self.path)?.seek(SeekFrom::End(0))
+        let size = File::open(&self.path)?.seek(SeekFrom::End(0))?;
+        self.first_size.check(size)
     }
 
     fn connect(&self, answers: Answers) -> io::Result<Box<dyn Line>> {

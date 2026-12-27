@@ -4,7 +4,7 @@ use std::process::{Child, Command, Stdio};
 use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
-use samtis_engine::{Answers, Line, Source};
+use samtis_engine::{Answers, FirstSize, Line, Source};
 
 use crate::address::Address;
 use crate::connection::Connection;
@@ -31,6 +31,7 @@ pub struct Sftp {
     name: String,
     pub(crate) program: Vec<String>,
     opened: Mutex<Option<Connection>>,
+    first_size: FirstSize,
 }
 
 impl Sftp {
@@ -44,6 +45,7 @@ impl Sftp {
             name,
             program: vec!["ssh".to_string()],
             opened: Mutex::default(),
+            first_size: FirstSize::default(),
         })
     }
 
@@ -79,13 +81,15 @@ impl Sftp {
             })?;
         let output = process.stdin.take().ok_or(ErrorKind::BrokenPipe)?;
         let input = process.stdout.take().ok_or(ErrorKind::BrokenPipe)?;
-        Connection::open(
+        let connection = Connection::open(
             Box::new(input),
             Box::new(output),
             Box::new(Process(process)),
             &self.address.path,
             CONNECT_TIME_LIMIT,
-        )
+        )?;
+        self.first_size.check(connection.size())?;
+        Ok(connection)
     }
 
     fn take_opened(&self) -> Option<Connection> {
