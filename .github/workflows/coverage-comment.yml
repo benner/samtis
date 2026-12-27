@@ -10,6 +10,7 @@ permissions:
 jobs:
   comment:
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     if: >-
       github.event.workflow_run.event == 'pull_request' &&
       contains(fromJSON('["success", "failure"]'),
@@ -67,11 +68,18 @@ jobs:
           } | tee report.md >> "$GITHUB_STEP_SUMMARY"
       - name: Post comment
         if: steps.pr.outcome == 'success'
+        env:
+          MEASURED_COMMIT: ${{ github.event.workflow_run.head_sha }}
         run: |-
           number=$(cat pr/number.txt)
           if ! [[ "$number" =~ ^[0-9]+$ ]]; then
             echo "invalid PR number: $number" >&2
             exit 1
+          fi
+          head=$(gh pr view "$number" --json headRefOid --jq .headRefOid)
+          if [ "$head" != "$MEASURED_COMMIT" ]; then
+            echo "PR $number does not end with $MEASURED_COMMIT, no comment"
+            exit 0
           fi
           gh pr comment "$number" --body-file report.md \
             --edit-last --create-if-none
