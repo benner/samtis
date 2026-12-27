@@ -3,4 +3,5 @@ name = "samtis-core"
 description = "Decides what SAMTIS fetches, saves and answers"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 publish.workspace = true
