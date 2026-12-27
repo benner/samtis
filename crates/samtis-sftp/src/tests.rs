@@ -454,6 +454,26 @@ impl SshServer {
             let made = command.arg(folder.0.join(key)).status().unwrap();
             assert!(made.success());
         }
+        let (process, port) = (0..10)
+            .find_map(|_| Self::listen(&folder))
+            .expect("sshd finds a free port");
+        let key = fs::read_to_string(folder.0.join("host.pub")).unwrap();
+        let known = format!("[127.0.0.1]:{port} {key}");
+        fs::write(folder.0.join("known"), known).unwrap();
+        let client = format!(
+            "IdentityFile {path}/user\nIdentitiesOnly yes\nIdentityAgent none\n\
+             UserKnownHostsFile {path}/known\n"
+        );
+        fs::write(folder.0.join("client"), client).unwrap();
+        Self {
+            folder,
+            port,
+            process,
+        }
+    }
+
+    fn listen(folder: &TestFolder) -> Option<(Child, u16)> {
+        let path = folder.0.display();
         let free = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = free.local_addr().unwrap().port();
         drop(free);
@@ -463,30 +483,20 @@ impl SshServer {
              UsePAM no\nSubsystem sftp internal-sftp\n"
         );
         fs::write(folder.0.join("server"), server).unwrap();
-        let key = fs::read_to_string(folder.0.join("host.pub")).unwrap();
-        let known = format!("[127.0.0.1]:{port} {key}");
-        fs::write(folder.0.join("known"), known).unwrap();
-        let client = format!(
-            "IdentityFile {path}/user\nIdentitiesOnly yes\nIdentityAgent none\n\
-             UserKnownHostsFile {path}/known\n"
-        );
-        fs::write(folder.0.join("client"), client).unwrap();
-        let process = Command::new(server_program())
+        let mut process = Command::new(server_program())
             .args(["-D", "-e", "-f"])
             .arg(folder.0.join("server"))
             .stderr(Stdio::null())
             .spawn()
             .unwrap();
         let started = Instant::now();
-        while TcpStream::connect(("127.0.0.1", port)).is_err() {
+        let mut is_ready = false;
+        while !is_ready && process.try_wait().unwrap().is_none() {
             assert!(started.elapsed() < PATIENCE, "sshd does not start");
             thread::sleep(Duration::from_millis(20));
+            is_ready = TcpStream::connect(("127.0.0.1", port)).is_ok();
         }
-        Self {
-            folder,
-            port,
-            process,
-        }
+        is_ready.then_some((process, port))
     }
 
     fn source(&self, file: &str) -> Sftp {

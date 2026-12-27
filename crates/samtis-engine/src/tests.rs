@@ -332,7 +332,7 @@ fn check_second_connect(source: &TestSource, test: &str) {
 
     assert!(bytes == source.block(7));
     assert!(waited >= Duration::from_secs(3), "{waited:?}");
-    assert!(waited < Duration::from_secs(5), "{waited:?}");
+    assert!(waited < PATIENCE, "{waited:?}");
     wait_for(&events, 1, |kind| {
         u64::from(matches!(kind, EventKind::ConnectFailed { .. }))
     });
