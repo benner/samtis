@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 use std::ffi::OsStr;
-use std::fs::{DirBuilder, File};
-use std::os::unix::fs::DirBuilderExt;
+use std::fs::{DirBuilder, File, OpenOptions};
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
 use crate::{BlockMap, DataFile, OpenError};
@@ -13,7 +13,8 @@ pub struct ImageFiles {
 
 pub struct Folder {
     path: PathBuf,
-    locked: File,
+    opened: File,
+    _locked: File,
     names: BTreeSet<String>,
 }
 
@@ -23,14 +24,20 @@ impl Folder {
         let mut builder = DirBuilder::new();
         let created = builder.recursive(true).mode(0o700).create(&path);
         created.map_err(OpenError::at(&path))?;
-        let locked = File::open(&path).map_err(OpenError::at(&path))?;
+        let opened = File::open(&path).map_err(OpenError::at(&path))?;
+        let lock_path = path.join("lock");
+        let mut options = OpenOptions::new();
+        options.write(true).create(true).truncate(false).mode(0o600);
+        let locked = options.open(&lock_path);
+        let locked = locked.map_err(OpenError::at(&lock_path))?;
         locked.try_lock().map_err(|error| OpenError::NotLocked {
             path: folder.to_path_buf(),
             error: error.into(),
         })?;
         Ok(Self {
             path,
-            locked,
+            opened,
+            _locked: locked,
             names: BTreeSet::new(),
         })
     }
@@ -58,7 +65,7 @@ impl Folder {
         } else {
             ImageFiles {
                 data: DataFile::create(&data_path, size)?,
-                map: BlockMap::create(&map_path, source, size, &self.locked)?,
+                map: BlockMap::create(&map_path, source, size, &self.opened)?,
             }
         };
         self.names.insert(name.to_string());

@@ -1,6 +1,6 @@
 use std::error::Error;
 use std::fmt::{self, Display, Formatter};
-use std::io;
+use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
 
 #[derive(Debug)]
@@ -40,10 +40,12 @@ impl OpenError {
 impl Display for OpenError {
     fn fmt(&self, formatter: &mut Formatter) -> fmt::Result {
         match self {
-            Self::NotLocked { path, error } => write!(
-                formatter,
-                "{path:?} cannot be locked, maybe another samtis uses it: {error}"
-            ),
+            Self::NotLocked { path, error } if error.kind() == ErrorKind::WouldBlock => {
+                write!(formatter, "another samtis uses {path:?}")
+            }
+            Self::NotLocked { path, error } => {
+                write!(formatter, "{path:?} cannot be locked: {error}")
+            }
             Self::InvalidName(name) => write!(formatter, "{name:?} is not a file name"),
             Self::NameTaken(name) => write!(formatter, "two images are called {name:?}"),
             Self::SourceTooLong(source) => write!(formatter, "the address {source:?} is too long"),
