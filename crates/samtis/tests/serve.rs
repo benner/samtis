@@ -210,12 +210,13 @@ fn killed_program_can_be_started_again() {
     let other = folder.0.join("other");
     let mut command = folder.command(&["--mount", other.to_str().unwrap(), &address]);
     let mut program = Program::start(&mut command, PathBuf::from("/nowhere"));
-    program.wait_for("disk.img: 100% is here");
+    program.wait_for("disk.img: everything is saved");
     drop(program);
     assert!(fs::read_dir(&other).is_err());
 
     let mut program = Program::start(&mut command, other.clone());
-    program.wait_for("% is here");
+    let line = program.wait_for("% is here");
+    assert!(line.ends_with(": 100% is here\n"), "{line}");
 
     assert!(fs::read(other.join("disk.img")).unwrap() == content);
     assert_eq!(program.stop("-INT"), (Some(0), String::new()));
@@ -335,7 +336,7 @@ fn stop_waits_until_the_image_is_free() {
     let (address, content) = folder.image("disk.img", 3_000_000);
     let mount = folder.images().join("mount");
     let mut program = Program::start(&mut folder.command(&[&address]), mount);
-    program.wait_for("disk.img: 100% is here");
+    program.wait_for("disk.img: everything is saved");
     let file = File::open(folder.mounted("disk.img")).unwrap();
 
     program.send("-INT");
