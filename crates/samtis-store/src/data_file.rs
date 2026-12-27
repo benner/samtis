@@ -1,6 +1,6 @@
 use std::fs::{File, OpenOptions};
 use std::io::{self, ErrorKind};
-use std::os::unix::fs::{FileExt, MetadataExt};
+use std::os::unix::fs::{FileExt, MetadataExt, OpenOptionsExt};
 use std::path::Path;
 
 use rustix::fs::{FallocateFlags, fallocate};
@@ -20,7 +20,10 @@ impl DataFile {
     pub(crate) fn create(path: &Path, size: u64) -> Result<Self, OpenError> {
         let mut options = OpenOptions::new();
         options.read(true).write(true).create(true).truncate(false);
-        let file = options.open(path).map_err(OpenError::at(path))?;
+        let file = options
+            .mode(0o600)
+            .open(path)
+            .map_err(OpenError::at(path))?;
         let found = file.metadata().map_err(OpenError::at(path))?;
         let is_unused = found.blocks() == 0 && [0, size].contains(&found.len());
         if !is_unused {

@@ -63,6 +63,18 @@ fn blocks(files: &ImageFiles) -> Vec<u64> {
 }
 
 #[test]
+fn only_the_owner_can_read_the_data() {
+    let folder = TestFolder::new("private");
+    folder.open().unwrap();
+
+    let permissions = |path: &Path| fs::metadata(path).unwrap().mode() & 0o777;
+
+    assert_eq!(permissions(&folder.0.join("data")), 0o700);
+    assert_eq!(permissions(&folder.data()), 0o600);
+    assert_eq!(permissions(&folder.map()), 0o600);
+}
+
+#[test]
 fn saved_blocks_are_here_after_a_restart() {
     let folder = TestFolder::new("restart");
     let mut files = folder.open().unwrap();

@@ -1,6 +1,7 @@
 use std::collections::BTreeSet;
 use std::ffi::OsStr;
-use std::fs::{self, File};
+use std::fs::{DirBuilder, File};
+use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 
 use crate::{BlockMap, DataFile, OpenError};
@@ -19,7 +20,9 @@ pub struct Folder {
 impl Folder {
     pub fn open(folder: &Path) -> Result<Self, OpenError> {
         let path = folder.join("data");
-        fs::create_dir_all(&path).map_err(OpenError::at(&path))?;
+        let mut builder = DirBuilder::new();
+        let created = builder.recursive(true).mode(0o700).create(&path);
+        created.map_err(OpenError::at(&path))?;
         let locked = File::open(&path).map_err(OpenError::at(&path))?;
         locked.try_lock().map_err(|error| OpenError::NotLocked {
             path: folder.to_path_buf(),

@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 use std::fs::{self, File, OpenOptions};
 use std::io;
-use std::os::unix::fs::FileExt;
+use std::os::unix::fs::{FileExt, OpenOptionsExt};
 use std::path::Path;
 
 use samtis_core::BLOCK_SIZE;
@@ -32,7 +32,10 @@ impl BlockMap {
         let new_path = path.with_added_extension("new");
         let mut options = OpenOptions::new();
         options.read(true).write(true).create(true).truncate(true);
-        let file = options.open(&new_path).map_err(OpenError::at(&new_path))?;
+        let file = options
+            .mode(0o600)
+            .open(&new_path)
+            .map_err(OpenError::at(&new_path))?;
         let written = file
             .write_all_at(&content, 0)
             .and_then(|()| file.sync_all());
