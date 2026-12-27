@@ -7,6 +7,7 @@ struct Progress {
     name: String,
     blocks: u64,
     blocks_here: u64,
+    blocks_saved: u64,
 }
 
 impl Progress {
@@ -27,6 +28,7 @@ impl Report {
             name: image.name.clone(),
             blocks: image.size.div_ceil(BLOCK_SIZE),
             blocks_here: image.blocks_at_start,
+            blocks_saved: image.blocks_at_start,
         });
         Self {
             images: images.collect(),
@@ -50,6 +52,15 @@ impl Report {
             EventKind::BlockWritten(block) => {
                 let percent = self.count(block.image)?;
                 (block.image, format!("{percent}% is here"))
+            }
+            EventKind::SaveFinished { image, blocks, .. } => {
+                let progress = &mut self.images[image.0];
+                progress.blocks_saved += blocks;
+                let is_complete = progress.blocks_saved == progress.blocks;
+                (
+                    *image,
+                    is_complete.then_some("everything is saved")?.to_string(),
+                )
             }
             EventKind::BlockUnreadable(block) => {
                 let position = block.number * BLOCK_SIZE;
@@ -125,6 +136,22 @@ mod tests {
         assert_eq!(lines.len(), 99);
         assert_eq!(lines[0], "disk.img: 2% is here");
         assert_eq!(lines[98], "disk.img: 100% is here");
+    }
+
+    #[test]
+    fn end_of_the_download_is_reported_once_when_all_is_saved() {
+        let mut report = report(10 * BLOCK_SIZE, 3);
+        let saved = |blocks| EventKind::SaveFinished {
+            image: ImageId(0),
+            blocks,
+            sync: Duration::ZERO,
+            map: Duration::ZERO,
+        };
+
+        assert_eq!(report.line(&saved(6), None), None);
+        let line = report.line(&saved(1), None);
+
+        assert_eq!(line.unwrap(), "disk.img: everything is saved");
     }
 
     #[test]
