@@ -10,12 +10,19 @@ use crate::address::Address;
 use crate::connection::Connection;
 
 const CONNECT_TIME_LIMIT: Duration = Duration::from_secs(60);
-const OPTIONS: [&str; 5] = [
+const OPTIONS: [&str; 12] = [
     "BatchMode=yes",
     "ClearAllForwardings=yes",
     "ConnectTimeout=15",
-    "ServerAliveInterval=5",
+    "ControlMaster=no",
+    "ControlPath=none",
+    "ForwardAgent=no",
+    "ForwardX11=no",
+    "PermitLocalCommand=no",
+    "RemoteCommand=none",
+    "RequestTTY=no",
     "ServerAliveCountMax=3",
+    "ServerAliveInterval=5",
 ];
 
 pub struct Sftp {
