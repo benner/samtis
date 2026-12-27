@@ -162,6 +162,18 @@ fn opening_error(answers: &[Vec<u8>]) -> io::Error {
 }
 
 #[test]
+fn text_of_the_server_cannot_control_the_terminal() {
+    let text = format!("\x1b[2J\u{9b}2J{}", "x".repeat(1000));
+    let answer = Request::new(protocol::STATUS).number(0).number(4);
+    let answer = answer.text(text.as_bytes()).into_bytes();
+
+    let error = opening_error(&[version(), answer]).to_string();
+
+    let expected = format!("the server answered:  [2J 2J{} (4)", "x".repeat(193));
+    assert_eq!(error, expected);
+}
+
+#[test]
 fn every_problem_while_opening_is_explained() {
     let damaged = "the server sent a damaged message";
     let no_size = Request::new(protocol::ATTRIBUTES).number(0).number(0);
