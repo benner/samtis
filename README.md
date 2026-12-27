@@ -1,0 +1,165 @@
+# SAMTIS
+
+SAMTIS (Sparse Access Mount Through Incremental Streaming) shows a remote disk
+image as a complete local file right away. You can open it with any tool while
+it is still downloading. When a tool reads a part that is not here yet, that
+part is fetched first. The rest downloads in the background.
+
+It is made for forensic work: start looking at a 1 TB image on a server now,
+not after the whole copy is done.
+
+> SAMTIS is young and changes quickly. Tests on real cases come next.
+
+## What it does
+
+- Shows every image as a read-only file of full size. Nothing is ever written
+  to the server.
+- Downloads each block once and keeps it. After a stop or a crash it goes on
+  from there.
+- Works with several images at once, for example disk C and disk D.
+- Connects again by itself when the line is lost.
+- Says which byte could not be read. It never gives made-up data instead.
+
+## What you need
+
+- Linux with FUSE 3 (the package `fuse3`, for `fusermount3`)
+- `ssh` for images on a server
+- Rust 1.95 or newer to build it
+
+## Install
+
+```sh
+git clone git@github.com:benner/samtis.git
+cd samtis
+cargo build --release
+```
+
+The program is `target/release/samtis`.
+
+## First image
+
+```sh
+samtis serve --folder ~/case-7 sftp://anna@server/evidence/disk_C.img
+```
+
+```text
+/home/anna/case-7/mount/disk_C.img: 0% is here
+disk_C.img: 1% is here
+...
+disk_C.img: 100% is here
+disk_C.img: everything is saved
+```
+
+`~/case-7/mount/disk_C.img` can be used from the first line on. In another
+terminal:
+
+```sh
+mmls ~/case-7/mount/disk_C.img
+```
+
+Stop with Ctrl+C. While a program still uses an image, the stop waits for it. A
+second Ctrl+C stops at once, and that program gets read errors. Run the same
+command again to go on.
+
+### Addresses
+
+- `sftp://server/evidence/disk_C.img` is a file on a server. Write a space as
+  `%20`.
+- `sftp://anna@server:2222/evidence/disk_C.img` is the same with a user and a
+  port.
+- `file:///evidence/disk_C.img` is a local file, for example on a slow network
+  disk.
+
+Give several addresses to get several images. Their file names must differ.
+
+SAMTIS uses your own `ssh`, so its config, keys and jump hosts work as usual. It
+never asks for a password: `ssh anna@server` must work without one first, with a
+key or an agent.
+
+## Open the partitions inside
+
+This needs root, and root may not read the images by default. Add the line
+`user_allow_other` to `/etc/fuse.conf` once, then start with `--allow-root`:
+
+```sh
+samtis serve --folder ~/case-7 --allow-root sftp://anna@server/evidence/disk_C.img
+```
+
+In another terminal:
+
+```sh
+sudo losetup --find --show --read-only --partscan ~/case-7/mount/disk_C.img
+sudo mkdir --parents /mnt/disk_C
+sudo mount --types ntfs3 --options ro /dev/loop0p1 /mnt/disk_C
+```
+
+`losetup` prints the name of the device. Use it in place of `/dev/loop0`.
+
+When done:
+
+```sh
+sudo umount /mnt/disk_C
+sudo losetup --detach /dev/loop0
+```
+
+## When something goes wrong
+
+- `no connection, next try in 8 s`: nothing to do, it goes on trying. The reason
+  is at the end of the line.
+- `the source does not deliver the data at byte ...`: reads of that place fail.
+  The block is tried once more at the end.
+- `cannot save data`: the local disk is full or broken. Make space and start
+  again.
+- `another samtis uses ...`: one folder is for one running SAMTIS. Stop the
+  other one or choose another folder.
+
+When the line is lost, a read of missing data fails after 60 seconds. With
+`--on-line-loss wait` it waits until the line is back. This is better for long
+jobs, but the tool hangs for that time.
+
+## What is on the disk
+
+```text
+case-7/
+├── data/
+│   ├── disk_C.img.map       which blocks are here
+│   ├── disk_C.img.partial   the data
+│   └── lock
+└── mount/
+    └── disk_C.img           the file for your tools
+```
+
+Only you can read `data`. The file is as large as the downloaded part, and
+blocks full of zeros take no space. SAMTIS does not check the free space first.
+
+Do not use the `.partial` file directly: missing parts look like zeros there.
+
+## What it cannot do yet
+
+- Notice that somebody changed the remote file. Use it only for images that
+  nobody writes to.
+- Read a disk like `/dev/sda` over sftp, only files
+- Join split images (`disk.001`, `disk.002`)
+- Compare the finished file with a checksum
+- Download over https
+
+## Development
+
+```sh
+cargo test --workspace
+```
+
+All decisions about what to fetch, save and answer are in `samtis-core`, which
+has no clock, network or disk. `samtis-simulator` runs it 1,000 times with
+random delays, lost lines, crashes and bad answers. If a run fails, its number
+repeats it exactly.
+
+| Crate | Job |
+| --- | --- |
+| `samtis` | The command line |
+| `samtis-core` | Decides what to fetch, save and answer |
+| `samtis-engine` | Runs the core with a real clock and threads |
+| `samtis-sftp` | Reads files from a server through `ssh` |
+| `samtis-store` | Keeps the data and the block map on the disk |
+| `samtis-mount` | Shows the images as files through FUSE |
+| `samtis-simulator` | Tests the core in a made-up world |
