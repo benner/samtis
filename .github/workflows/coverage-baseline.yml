@@ -28,6 +28,10 @@ jobs:
           tool: cargo-llvm-cov
       - name: Let programs share their mounts
         run: echo user_allow_other | sudo tee --append /etc/fuse.conf
+      - name: Install strace
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes strace
       - name: Measure coverage
         run: |
           mkdir main
