@@ -504,11 +504,9 @@ impl SshServer {
         let user = String::from_utf8(user).unwrap();
         let (user, port, path) = (user.trim(), self.port, self.folder.0.display());
         let address = format!("sftp://{user}@127.0.0.1:{port}{path}/{file}");
-        let mut source = Sftp::new(&address).unwrap();
+        let source = Sftp::new(&address).unwrap();
         assert_eq!(source.address(), address);
-        let config = self.folder.0.join("client").display().to_string();
-        source.program = vec!["ssh".to_string(), "-F".to_string(), config];
-        source
+        source.with_config(Some(self.folder.0.join("client")))
     }
 }
 
