@@ -16,8 +16,33 @@ jobs:
           persist-credentials: false
       # yamllint disable-line rule:line-length
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1  # stable
+      - name: Let programs share their mounts
+        run: echo user_allow_other | sudo tee --append /etc/fuse.conf
       - run: cargo build --locked
       - run: cargo test --locked
+  root:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      # yamllint disable-line rule:line-length
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      # yamllint disable-line rule:line-length
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1  # stable
+      - name: Install NTFS tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes ntfs-3g
+      - name: Let programs share their mounts
+        run: echo user_allow_other | sudo tee --append /etc/fuse.conf
+      - run: cargo build --locked
+      - name: Read NTFS files of an attached image as root
+        run: |-
+          programs=crates/samtis/tests/programs
+          "$programs/make-ntfs-image" "$RUNNER_TEMP/ntfs"
+          "$programs/read-ntfs-as-root" target/debug/samtis \
+            "$RUNNER_TEMP/ntfs" ntfs-3g
   lint:
     runs-on: ubuntu-latest
     steps:
@@ -47,6 +72,8 @@ jobs:
       - uses: taiki-e/install-action@ab49d3c64680143e184118bed66a46419fc15519  # v2.90.5
         with:
           tool: cargo-llvm-cov
+      - name: Let programs share their mounts
+        run: echo user_allow_other | sudo tee --append /etc/fuse.conf
       - name: Measure coverage
         env:
           PR_NUMBER: ${{ github.event.number }}

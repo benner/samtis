@@ -1,0 +1,20 @@
+#!/bin/sh
+set -eu
+folder=$1
+mkdir -p "$folder/files"
+head --bytes 20000000 /dev/urandom >"$folder/files/large.bin"
+head --bytes 300000 /dev/urandom >"$folder/files/medium.bin"
+head --bytes 100 /dev/urandom >"$folder/files/small.bin"
+
+partition=$folder/partition.img
+truncate --size 63M "$partition"
+mkntfs --force --fast --quiet "$partition"
+for file in large.bin medium.bin small.bin; do
+    ntfscp --force --quiet "$partition" "$folder/files/$file" "$file"
+done
+
+truncate --size 64M "$folder/disk.img"
+echo '2048,,7' | sfdisk --quiet --label dos "$folder/disk.img"
+dd if="$partition" of="$folder/disk.img" bs=1M seek=1 conv=notrunc status=none
+rm "$partition"
+(cd "$folder/files" && sha256sum large.bin medium.bin small.bin) >"$folder/checksums"

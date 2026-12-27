@@ -21,6 +21,11 @@ pub(crate) enum Command {
         )]
         mount: Option<PathBuf>,
         #[arg(
+            long,
+            help = "Lets root read the images too, for losetup and mount [needs user_allow_other in /etc/fuse.conf]"
+        )]
+        allow_root: bool,
+        #[arg(
             required = true,
             value_name = "ADDRESS",
             help = "sftp://server/path/disk.img or file:///path/disk.img"

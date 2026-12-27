@@ -33,14 +33,14 @@ pub(crate) struct Files {
 impl Files {
     pub(crate) fn new(
         engine: Arc<Engine>,
-        folder: &Metadata,
+        owner: &Metadata,
         access: Access,
         at_the_end: Box<dyn Fn() + Send + Sync>,
     ) -> Self {
         Self {
             engine,
-            user: folder.uid(),
-            group: folder.gid(),
+            user: owner.uid(),
+            group: owner.gid(),
             permissions: access.permissions(),
             started: SystemTime::now(),
             at_the_end,
