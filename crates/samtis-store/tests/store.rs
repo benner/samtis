@@ -1,4 +1,5 @@
 use std::fs::{self, File};
+use std::io;
 use std::os::unix::fs::{FileExt, MetadataExt};
 use std::path::{Path, PathBuf};
 
@@ -387,8 +388,18 @@ fn folder_is_used_by_one_program_at_a_time() {
     let second = Folder::open(&folder.0).err().unwrap().to_string();
     drop(first);
 
-    assert!(second.contains("maybe another samtis uses it"), "{second}");
+    assert_eq!(second, format!("another samtis uses {:?}", folder.0));
     Folder::open(&folder.0).unwrap();
+}
+
+#[test]
+fn folder_that_cannot_be_locked_is_not_blamed_on_another_program() {
+    let path = PathBuf::from("/images");
+    let error = io::Error::other("no locks available");
+
+    let message = OpenError::NotLocked { path, error }.to_string();
+
+    assert_eq!(message, "\"/images\" cannot be locked: no locks available");
 }
 
 #[test]
