@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use samtis_core::{Event, EventKind};
 use samtis_engine::{Engine, LocalFile, NamedSource, OnLineLoss};
 use samtis_mount::{Access, Mount};
-use samtis_sftp::Sftp;
+use samtis_sftp::{Sftp, has_password};
 use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
 use signal_hook::iterator::Signals;
 
@@ -156,6 +156,9 @@ fn print_event(event: EventKind, reason: Option<String>, engine: &Engine, report
 }
 
 fn source(address: &str) -> Result<NamedSource, String> {
+    if has_password(address) {
+        return Err("a password in the address is not supported, use an ssh key".to_string());
+    }
     if let Some(source) = Sftp::new(address) {
         return Ok(NamedSource {
             name: source.file_name().to_string(),

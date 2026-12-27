@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 use samtis_core::{BLOCK_SIZE, ImageId};
 use samtis_engine::{Answers, Engine, Line, NamedSource, OnLineLoss, Source};
 
-use crate::address::Address;
+use crate::address::{Address, has_password};
 use crate::connection::Connection;
 use crate::protocol::{self, Answer, Request};
 use crate::sftp::Sftp;
@@ -101,6 +101,8 @@ fn wrong_addresses_are_refused() {
         "sftp://-oProxyCommand=evil/disk.img",
         "sftp://-l@server/disk.img",
         "sftp://@server/disk.img",
+        "sftp://me:secret@server/disk.img",
+        "sftp://me%3Asecret@server/disk.img",
         "sftp://server:port/disk.img",
         "sftp://[::1/disk.img",
         "sftp://[::1]22/disk.img",
@@ -114,6 +116,19 @@ fn wrong_addresses_are_refused() {
         "sftp://server/data/..",
     ] {
         assert!(Sftp::new(address).is_none(), "{address}");
+    }
+}
+
+#[test]
+fn password_in_an_address_is_noticed() {
+    for (address, expected) in [
+        ("sftp://me:secret@server/disk.img", true),
+        ("sftp://me%3Asecret@server/disk.img", true),
+        ("sftp://me@server:22/disk.img", false),
+        ("sftp://server/a:b@c/disk.img", false),
+        ("file:///a:b@c/disk.img", false),
+    ] {
+        assert_eq!(has_password(address), expected, "{address}");
     }
 }
 

@@ -443,6 +443,10 @@ fn wrong_start_is_explained() {
         ),
         (vec!["file://"], "file://: not an address like"),
         (
+            vec!["sftp://me:secret@server/a.img"],
+            "a password in the address is not supported, use an ssh key",
+        ),
+        (
             vec!["file:///missing.img"],
             "file:///missing.img: No such file",
         ),
@@ -457,5 +461,6 @@ fn wrong_start_is_explained() {
     for (arguments, start) in expected {
         let error = folder.error(&arguments);
         assert!(error.starts_with(&format!("samtis: {start}")), "{error}");
+        assert!(!error.contains("secret"), "{error}");
     }
 }
