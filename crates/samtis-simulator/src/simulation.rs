@@ -13,6 +13,7 @@ use crate::random::Random;
 use crate::telemetry::Telemetry;
 
 const STEP_LIMIT: u64 = 10_000;
+const LINE_ALIVE_INTERVAL: Duration = Duration::from_secs(1);
 const LONGEST_LATENESS: u64 = 500_000;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -220,6 +221,11 @@ impl World {
         let length = self.images[block.image.0].length_of(block);
         let earliest = self.now + self.servers[block.image.0].delay;
         let delivered = self.line.transfer(earliest, length);
+        let mut alive_at = earliest + LINE_ALIVE_INTERVAL;
+        while alive_at < delivered {
+            self.schedule(alive_at, Input::LineAlive(block.image));
+            alive_at += LINE_ALIVE_INTERVAL;
+        }
         let longest_extra_delay = self.longest_extra_delay.as_micros() as u64;
         let extra_delay = self.random.microseconds(0..=longest_extra_delay);
         let answer = match self.bad_answers.get_mut(&block) {
@@ -322,7 +328,7 @@ impl World {
                     self.checker.image_failed(self.now, ImageId(position))?;
                 }
             }
-            Input::StartBackground | Input::Woke => {}
+            Input::StartBackground | Input::LineAlive(_) | Input::Woke => {}
         }
         Ok(())
     }
@@ -341,6 +347,7 @@ impl World {
                 let answers = self.schedule.extract_if(.., is_of_image);
                 let blocks = answers.filter_map(|(_, answer)| answered_block(&answer));
                 self.withheld.extend(blocks);
+                self.end_traffic(cut.image);
                 return None;
             }
             Connection::Ready | Connection::Silent | Connection::Stalled => {
@@ -369,7 +376,14 @@ impl World {
         }
     }
 
+    fn end_traffic(&mut self, closed: ImageId) {
+        self.schedule.retain(|_, happening| {
+            !matches!(happening, Happening::Input(Input::LineAlive(image)) if *image == closed)
+        });
+    }
+
     fn lose_answers(&mut self, closed: ImageId) {
+        self.end_traffic(closed);
         self.withheld.retain(|block| block.image != closed);
         let is_late = |_: &(Duration, u64), happening: &mut Happening| {
             answered_block(happening).is_some_and(|block| block.image == closed)

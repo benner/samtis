@@ -115,6 +115,7 @@ impl Core {
             Input::BlockWritten(block) => self.block_written(now, block, &mut step),
             Input::DataSynced(image) => self.images[image.0].saver.data_synced(now, &mut step),
             Input::AddedToMap(image) => self.images[image.0].saver.added_to_map(now, &mut step),
+            Input::LineAlive(image) => self.images[image.0].silence.bytes_arrived(now),
             Input::LineLost(image)
             | Input::LineReady(image)
             | Input::ConnectFailed(image)

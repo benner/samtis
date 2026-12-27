@@ -18,6 +18,10 @@ pub(crate) enum Message {
         line: u64,
         bytes: io::Result<Vec<u8>>,
     },
+    LineAlive {
+        image: ImageId,
+        line: u64,
+    },
     LineLost {
         image: ImageId,
         line: u64,

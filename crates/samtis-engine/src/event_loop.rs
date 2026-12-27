@@ -136,6 +136,10 @@ impl EventLoop {
                     }
                 }
             }
+            Message::LineAlive { image, line } => {
+                let is_current = line == self.images[image.0].line_number;
+                is_current.then_some(Input::LineAlive(image))
+            }
             Message::LineLost { image, line } => {
                 let state = &mut self.images[image.0];
                 if line != state.line_number {
@@ -295,6 +299,8 @@ mod tests {
 
         assert!(event_loop.images[0].line.is_none());
         assert_eq!(event_loop.inputs, [Input::LineLost(image)]);
+        let alive = [0, 1].map(|line| event_loop.input_of(Message::LineAlive { image, line }));
+        assert_eq!(alive, [None, Some(Input::LineAlive(image))]);
         for line in [0, 1] {
             let late = event_loop.input_of(Message::LineLost { image, line });
             assert_eq!(late, None);

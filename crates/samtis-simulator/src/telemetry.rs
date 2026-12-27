@@ -153,6 +153,10 @@ impl Telemetry {
                         map: now - save.synced,
                     })
             }
+            Input::LineAlive(image) => {
+                self.answer_arrived(now, image);
+                None
+            }
             Input::LineLost(image)
             | Input::LineReady(image)
             | Input::ConnectFailed(image)

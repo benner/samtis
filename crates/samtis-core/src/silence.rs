@@ -28,6 +28,10 @@ impl Silence {
     pub(crate) fn block_arrived(&mut self, now: Duration, requested: Duration, number: u64) {
         self.on_the_way.remove(&(requested, number));
         self.newest_answered = self.newest_answered.max(requested);
+        self.bytes_arrived(now);
+    }
+
+    pub(crate) fn bytes_arrived(&mut self, now: Duration) {
         self.has_answer = true;
         self.since = now;
     }

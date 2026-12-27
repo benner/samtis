@@ -27,6 +27,7 @@ pub enum Input {
     BlockWritten(Block),
     DataSynced(ImageId),
     AddedToMap(ImageId),
+    LineAlive(ImageId),
     LineLost(ImageId),
     LineReady(ImageId),
     ConnectFailed(ImageId),
