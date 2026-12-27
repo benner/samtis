@@ -21,7 +21,7 @@ const PAUSE_BETWEEN_UNMOUNTS: Duration = Duration::from_secs(1);
 const FORCED_STOP_TIME_LIMIT: Duration = Duration::from_secs(10);
 
 enum Notice {
-    Event(Event),
+    Event(EventKind, Option<String>),
     EngineStopped,
     Signal,
     Unmounted,
@@ -47,8 +47,9 @@ pub(crate) fn serve(
     let at_mount = |error| format!("{}: {error}", mount.display());
     prepare_mount_folder(mount).map_err(at_mount)?;
     let listener = Listener(notices.clone());
-    let send_event = move |event| {
-        let _ = listener.0.send(Notice::Event(event));
+    let send_event = move |event: Event, reason: Option<&str>| {
+        let reason = reason.map(str::to_string);
+        let _ = listener.0.send(Notice::Event(event.kind, reason));
     };
     let engine = Arc::new(Engine::start(folder, sources, Box::new(send_event))?);
     listen_to_signals(notices.clone())?;
@@ -127,7 +128,7 @@ fn wait_for_the_end(
             }
         }
         match notice {
-            Ok(Notice::Event(event)) => print_event(event.kind, engine, report),
+            Ok(Notice::Event(event, reason)) => print_event(event, reason, engine, report),
             Err(RecvTimeoutError::Timeout) => {}
             Ok(Notice::Signal) if is_first_signal => {}
             end => return end.unwrap_or(Notice::EngineStopped),
@@ -135,13 +136,13 @@ fn wait_for_the_end(
     }
 }
 
-fn print_event(event: EventKind, engine: &Engine, report: &mut Report) {
+fn print_event(event: EventKind, reason: Option<String>, engine: &Engine, report: &mut Report) {
     let line = match event {
         EventKind::DiskFailed { image, .. } => {
             let failure = engine.failure(image);
             failure.map(|error| report.failed_disk(image, error))
         }
-        event => report.line(&event),
+        event => report.line(&event, reason),
     };
     if let Some(line) = line {
         print(&line);

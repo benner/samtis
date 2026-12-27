@@ -37,7 +37,7 @@ impl TestFolder {
             name: "disk.img".to_string(),
             source: Box::new(source),
         }];
-        Engine::start(&self.0.join("images"), sources, Box::new(|_| {})).unwrap()
+        Engine::start(&self.0.join("images"), sources, Box::new(|_, _| {})).unwrap()
     }
 }
 

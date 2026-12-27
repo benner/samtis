@@ -39,7 +39,7 @@ impl TestFolder {
 
     fn start(&self, sources: Vec<NamedSource>) -> (Engine, Receiver<Event>) {
         let (events, received) = channel();
-        let listener = move |event| {
+        let listener = move |event, _: Option<&str>| {
             let _ = events.send(event);
         };
         let engine = Engine::start(&self.images(), sources, Box::new(listener)).unwrap();
@@ -47,7 +47,7 @@ impl TestFolder {
     }
 
     fn error(&self, sources: Vec<NamedSource>) -> String {
-        let result = Engine::start(&self.images(), sources, Box::new(|_| {}));
+        let result = Engine::start(&self.images(), sources, Box::new(|_, _| {}));
         result.err().unwrap().to_string()
     }
 }
@@ -408,6 +408,39 @@ fn local_file_that_became_shorter_gives_an_error_and_no_zeros() {
 
     assert!(engine.read(IMAGE, 7 * BLOCK_SIZE, 1).is_err());
     assert!(engine.read(IMAGE, 0, 1).is_ok());
+}
+
+#[test]
+fn events_come_with_the_reason() {
+    let folder = TestFolder::new("reasons");
+    let source = TestSource::new(20, Behavior::AnswersTooLittle);
+    source.shared.lock().unwrap().refused_connects = 1;
+    let (reasons, received) = channel();
+    let listener = move |event: Event, reason: Option<&str>| {
+        if let Some(reason) = reason {
+            let _ = reasons.send((event.kind, reason.to_string()));
+        }
+    };
+    let engine = Engine::start(&folder.images(), source.named(), Box::new(listener)).unwrap();
+
+    engine.read(IMAGE, 0, 1).unwrap_err();
+    source.set(Behavior::Fails);
+    engine.read(IMAGE, BLOCK_SIZE, 1).unwrap_err();
+    source.set(Behavior::LosesTheLine);
+    engine.read(IMAGE, 2 * BLOCK_SIZE, 1).unwrap();
+    engine.stop();
+    drop(engine);
+
+    let reasons: Vec<_> = received.iter().collect();
+    let reason_of = |wanted: &dyn Fn(&EventKind) -> bool| {
+        let found = reasons.iter().filter(|(event, _)| wanted(event));
+        found.map(|(_, reason)| reason.as_str()).collect::<Vec<_>>()
+    };
+    let unreadable = |event: &EventKind| matches!(event, EventKind::BlockUnreadable(_));
+    let not_connected = |event: &EventKind| matches!(event, EventKind::ConnectFailed { .. });
+    let expected = ["65535 bytes instead of 65536", "bad sector"];
+    assert_eq!(reason_of(&unreadable), expected);
+    assert_eq!(reason_of(&not_connected), ["connection refused"]);
 }
 
 #[test]
