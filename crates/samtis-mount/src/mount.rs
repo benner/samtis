@@ -6,6 +6,7 @@ use std::sync::Arc;
 use fuser::{BackgroundSession, Config, MountOption, spawn_mount};
 use samtis_engine::Engine;
 
+use crate::access::Access;
 use crate::files::Files;
 
 pub struct Mount {
@@ -16,20 +17,33 @@ impl Mount {
     pub fn new(
         engine: Arc<Engine>,
         folder: &Path,
+        access: Access,
         at_the_end: impl Fn() + Send + Sync + 'static,
     ) -> io::Result<Self> {
         if fs::read_dir(folder)?.next().is_some() {
             return Err(io::ErrorKind::DirectoryNotEmpty.into());
         }
-        let files = Files::new(engine, &fs::metadata(folder)?, Box::new(at_the_end));
+        let files = Files::new(
+            engine,
+            &fs::metadata("/proc/self")?,
+            access,
+            Box::new(at_the_end),
+        );
         let mut config = Config::default();
+        config.acl = access.who();
         config.mount_options = vec![
             MountOption::RO,
             MountOption::DefaultPermissions,
             MountOption::FSName("samtis".to_string()),
             MountOption::Subtype("samtis".to_string()),
         ];
-        let session = spawn_mount(files, folder, &config)?;
+        let session = spawn_mount(files, folder, &config).map_err(|error| {
+            if error.to_string().contains("user_allow_other") {
+                io::Error::other("root access needs the line user_allow_other in /etc/fuse.conf")
+            } else {
+                error
+            }
+        })?;
         Ok(Self { session })
     }
 

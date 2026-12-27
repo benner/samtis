@@ -1,0 +1,3 @@
+#!/bin/sh
+echo "fusermount3: $REFUSAL" >&2
+exit 1

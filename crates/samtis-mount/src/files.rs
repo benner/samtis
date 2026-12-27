@@ -14,6 +14,8 @@ use fuser::{
 use samtis_core::{BLOCK_SIZE, ImageId};
 use samtis_engine::Engine;
 
+use crate::access::Access;
+
 const CACHE_TIME: Duration = Duration::from_secs(3600);
 const FIRST_FILE: u64 = 2;
 const READS_AHEAD_AT_ONCE: u16 = 1024;
@@ -23,6 +25,7 @@ pub(crate) struct Files {
     engine: Arc<Engine>,
     user: u32,
     group: u32,
+    permissions: u16,
     started: SystemTime,
     at_the_end: Box<dyn Fn() + Send + Sync>,
 }
@@ -30,26 +33,29 @@ pub(crate) struct Files {
 impl Files {
     pub(crate) fn new(
         engine: Arc<Engine>,
-        folder: &Metadata,
+        owner: &Metadata,
+        access: Access,
         at_the_end: Box<dyn Fn() + Send + Sync>,
     ) -> Self {
         Self {
             engine,
-            user: folder.uid(),
-            group: folder.gid(),
+            user: owner.uid(),
+            group: owner.gid(),
+            permissions: access.permissions(),
             started: SystemTime::now(),
             at_the_end,
         }
     }
 
     fn folder(&self) -> FileAttr {
-        self.attributes(INodeNo::ROOT, FileType::Directory, 0o555, 0)
+        let permissions = self.permissions | self.permissions >> 2;
+        self.attributes(INodeNo::ROOT, FileType::Directory, permissions, 0)
     }
 
     fn files(&self) -> impl Iterator<Item = (&str, FileAttr)> {
         self.engine.images().map(|image| {
             let inode = INodeNo(image.id.0 as u64 + FIRST_FILE);
-            let file = self.attributes(inode, FileType::RegularFile, 0o444, image.size);
+            let file = self.attributes(inode, FileType::RegularFile, self.permissions, image.size);
             (image.name.as_str(), file)
         })
     }

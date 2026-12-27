@@ -1,6 +1,7 @@
 use std::env;
 use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader, Read};
+use std::os::unix::fs::MetadataExt;
 use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
 use std::process::{self, Child, Command, Output, Stdio};
@@ -139,6 +140,66 @@ fn images_appear_are_copied_and_disappear_at_the_end() {
         let line = again.wait_for("% is here");
         assert!(line.ends_with("C.img: 100% is here\n"), "{line}");
         assert_eq!(again.stop(signal), (Some(0), String::new()));
+    }
+}
+
+#[test]
+fn root_is_let_in_only_when_asked() {
+    for (option, permissions, is_shared) in
+        [(None, 0o444, false), (Some("--allow-root"), 0o400, true)]
+    {
+        let folder = TestFolder::new(&format!("root-{is_shared}"));
+        let (address, content) = folder.image("disk.img", 300_000);
+        let mount = folder.images().join("mount");
+        let mut command = folder.command(&[&address]);
+        let mut program = Program::start(command.args(option), mount.clone());
+        program.wait_for("% is here");
+
+        let mounts = fs::read_to_string("/proc/mounts").unwrap();
+        let mount = mount.to_str().unwrap();
+        let line = mounts.lines().find(|line| line.contains(mount)).unwrap();
+        let metadata = fs::metadata(folder.mounted("disk.img")).unwrap();
+        let folder_metadata = fs::metadata(mount).unwrap();
+
+        assert_eq!(line.contains("allow_other"), is_shared);
+        assert_eq!(metadata.mode() & 0o777, permissions);
+        assert_eq!(
+            folder_metadata.mode() & 0o777,
+            permissions | permissions >> 2
+        );
+        assert!(fs::read(folder.mounted("disk.img")).unwrap() == content);
+        assert_eq!(program.stop("-INT"), (Some(0), String::new()));
+    }
+}
+
+#[test]
+fn refused_mount_is_explained() {
+    let folder = TestFolder::new("refused");
+    let (address, _) = folder.image("disk.img", 100);
+    let refuses = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/programs/fusermount3-refuses"
+    );
+    let expected = [
+        (
+            "option allow_other only allowed if 'user_allow_other' is set in /etc/fuse.conf",
+            "root access needs the line user_allow_other in /etc/fuse.conf",
+        ),
+        ("too many mounts", "fusermount3: too many mounts"),
+    ];
+
+    for (refusal, explanation) in expected {
+        let mut command = folder.command(&["--allow-root", &address]);
+        command
+            .env("FUSERMOUNT_PATH", refuses)
+            .env("REFUSAL", refusal);
+        let output = command.output().unwrap();
+
+        let mount = folder.images().join("mount");
+        let start = format!("samtis: {}: {explanation}\n", mount.display());
+        let error = String::from_utf8(output.stderr).unwrap();
+        assert!(error.starts_with(&start), "{error}");
+        assert_eq!(output.status.code(), Some(1));
     }
 }
 

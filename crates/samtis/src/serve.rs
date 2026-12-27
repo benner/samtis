@@ -9,7 +9,7 @@ use std::thread;
 
 use samtis_core::{Event, EventKind};
 use samtis_engine::{Engine, LocalFile, NamedSource};
-use samtis_mount::Mount;
+use samtis_mount::{Access, Mount};
 use samtis_sftp::Sftp;
 use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
 use signal_hook::iterator::Signals;
@@ -34,6 +34,7 @@ impl Drop for Listener {
 pub(crate) fn serve(
     folder: &Path,
     mount: &Path,
+    access: Access,
     addresses: &[String],
 ) -> Result<(), Box<dyn Error>> {
     let sources = addresses.iter().map(|address| source(address));
@@ -50,7 +51,7 @@ pub(crate) fn serve(
     let at_the_end = move || {
         let _ = notices.send(Notice::Unmounted);
     };
-    let mounted = Mount::new(engine.clone(), mount, at_the_end).map_err(at_mount)?;
+    let mounted = Mount::new(engine.clone(), mount, access, at_the_end).map_err(at_mount)?;
     let mut report = Report::new(engine.images());
     for line in report.start(mount) {
         print(&line);

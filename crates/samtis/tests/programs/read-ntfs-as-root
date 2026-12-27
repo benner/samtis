@@ -1,0 +1,64 @@
+#!/bin/sh
+set -eu
+program=$1
+folder=$(realpath "$2")
+filesystem=$3
+
+work=$(mktemp --directory)
+chmod 755 "$work"
+image=$work/images/mount/disk.img
+partition=$work/partition
+mkdir "$partition"
+device=
+server=
+
+clean_up() {
+    if mountpoint --quiet "$partition"; then sudo umount "$partition"; fi
+    if [ -n "$device" ]; then sudo losetup --detach "$device"; fi
+    if [ -n "$server" ]; then
+        kill -INT "$server"
+        wait "$server" || true
+    fi
+    rm --recursive --force "$work"
+}
+trap clean_up EXIT
+
+wait_until() {
+    for _ in $(seq 100); do
+        if "$@"; then return; fi
+        sleep 0.1
+    done
+    echo "gave up waiting for: $*" >&2
+    exit 1
+}
+
+is_detached() {
+    [ -z "$(sudo losetup --noheadings --output NAME --associated "$image")" ]
+}
+
+"$program" serve --folder "$work/images" --allow-root "file://$folder/disk.img" &
+server=$!
+wait_until test -r "$image"
+
+device=$(sudo losetup --find --show --read-only --partscan "$image")
+wait_until test -b "${device}p1"
+sudo mount --types "$filesystem" --options ro "${device}p1" "$partition"
+sudo sh -c 'cd "$1" && sha256sum --check "$2"' sh "$partition" "$folder/checksums"
+echo "root: all files are equal"
+
+echo readable >"$work/readable"
+sudo --user nobody cat "$work/readable" >/dev/null
+if sudo --user nobody cat "$image" >/dev/null 2>&1; then
+    echo "another user can read the image" >&2
+    exit 1
+fi
+echo "another user: refused"
+
+sudo umount "$partition"
+sudo losetup --detach "$device"
+device=
+wait_until is_detached
+kill -INT "$server"
+wait "$server"
+server=
+echo "stopped cleanly"
