@@ -21,6 +21,7 @@ const HAS_MODE: u32 = 4;
 const FILE_TYPE: u32 = 0o170_000;
 const REGULAR_FILE: u32 = 0o100_000;
 const LONGEST_MESSAGE: u32 = 1024 * 1024;
+const LONGEST_ERROR_TEXT: usize = 200;
 
 pub(crate) fn damaged() -> io::Error {
     io::Error::new(ErrorKind::InvalidData, "the server sent a damaged message")
@@ -109,7 +110,17 @@ impl Answer {
             _ => ErrorKind::Other,
         };
         let text = self.text().unwrap_or_default();
-        let text = String::from_utf8_lossy(text).into_owned();
+        let text: String = String::from_utf8_lossy(text)
+            .chars()
+            .take(LONGEST_ERROR_TEXT)
+            .map(|character| {
+                if character.is_control() {
+                    ' '
+                } else {
+                    character
+                }
+            })
+            .collect();
         io::Error::new(kind, format!("the server answered: {text} ({code})"))
     }
 

@@ -9,6 +9,8 @@ use samtis_core::{Action, BLOCK_SIZE, Block, Core, Event, ImageId, Input, ReadId
 use crate::message::Message;
 use crate::source::{Answers, Line, Source};
 
+pub type Listener = Box<dyn FnMut(Event, Option<&str>) + Send>;
+
 const LONGEST_SLEEP: Duration = Duration::from_secs(3600);
 
 pub(crate) enum SaveTask {
@@ -42,12 +44,13 @@ pub(crate) struct EventLoop {
     core: Core,
     images: Vec<ImageState>,
     messages: Sender<Message>,
-    listener: Box<dyn FnMut(Event) + Send>,
+    listener: Listener,
     inputs: VecDeque<Input>,
     timers: BTreeSet<Duration>,
     fetched: BTreeMap<Block, Vec<u8>>,
     reads: BTreeMap<ReadId, Sender<bool>>,
     next_read: u64,
+    reason: Option<String>,
 }
 
 impl EventLoop {
@@ -55,7 +58,7 @@ impl EventLoop {
         core: Core,
         images: Vec<ImageState>,
         messages: Sender<Message>,
-        listener: Box<dyn FnMut(Event) + Send>,
+        listener: Listener,
     ) -> Self {
         Self {
             started: Instant::now(),
@@ -68,6 +71,7 @@ impl EventLoop {
             fetched: BTreeMap::new(),
             reads: BTreeMap::new(),
             next_read: 0,
+            reason: None,
         }
     }
 
@@ -123,7 +127,13 @@ impl EventLoop {
                         self.fetched.insert(block, bytes);
                         Some(Input::BlockFetched(block))
                     }
-                    _ => Some(Input::BlockRejected(block)),
+                    result => {
+                        self.reason = Some(match result {
+                            Ok(bytes) => format!("{} bytes instead of {length}", bytes.len()),
+                            Err(error) => error.to_string(),
+                        });
+                        Some(Input::BlockRejected(block))
+                    }
                 }
             }
             Message::LineLost { image, line } => {
@@ -146,7 +156,8 @@ impl EventLoop {
                         state.line = Some(connected);
                         Some(Input::LineReady(image))
                     }
-                    _ => {
+                    result => {
+                        self.reason = result.err().map(|error| error.to_string());
                         state.close_line();
                         Some(Input::ConnectFailed(image))
                     }
@@ -196,8 +207,9 @@ impl EventLoop {
             }
         }
         for event in step.events {
-            (self.listener)(event);
+            (self.listener)(event, self.reason.as_deref());
         }
+        self.reason = None;
     }
 
     fn request(&mut self, first: Block, count: u64) {
@@ -239,6 +251,8 @@ mod tests {
     use std::path::Path;
     use std::sync::mpsc::channel;
 
+    use samtis_core::EventKind;
+
     use super::*;
     use crate::local_file::LocalFile;
 
@@ -263,7 +277,7 @@ mod tests {
             failure: Arc::default(),
         };
         let core = Core::resume(&[BLOCK_SIZE], []);
-        let mut event_loop = EventLoop::new(core, vec![state], messages, Box::new(drop));
+        let mut event_loop = EventLoop::new(core, vec![state], messages, Box::new(|_, _| {}));
 
         let block = Block { image, number: 0 };
         event_loop.follow(Step {
@@ -272,7 +286,10 @@ mod tests {
                 Action::Fetch(block),
                 Action::Answer(ReadId(5)),
             ],
-            events: vec![],
+            events: vec![Event {
+                at: Duration::ZERO,
+                kind: EventKind::Stopping,
+            }],
         });
 
         assert!(event_loop.images[0].line.is_none());

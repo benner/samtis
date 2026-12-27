@@ -6,11 +6,11 @@ use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::thread::{self, JoinHandle};
 
-use samtis_core::{Block, Core, Event, ImageId};
+use samtis_core::{Block, Core, ImageId};
 use samtis_store::{DataFile, Folder, OpenError};
 
 use crate::earlier_data;
-use crate::event_loop::{EventLoop, ImageState, SaveTask};
+use crate::event_loop::{EventLoop, ImageState, Listener, SaveTask};
 use crate::message::Message;
 use crate::source::{Answers, NamedSource, Source};
 use crate::worker;
@@ -63,7 +63,7 @@ impl Engine {
     pub fn start(
         path: &Path,
         sources: Vec<NamedSource>,
-        listener: Box<dyn FnMut(Event) + Send>,
+        listener: Listener,
     ) -> Result<Self, StartError> {
         let mut folder = Folder::open(path).map_err(StartError::Store)?;
         let (messages, waiting) = channel();
@@ -241,7 +241,7 @@ mod tests {
                 source: Box::new(LocalFile::new(&path.join("source")).unwrap()),
             },
         ];
-        let engine = Engine::start(&path, sources, Box::new(|_| {})).unwrap();
+        let engine = Engine::start(&path, sources, Box::new(|_, _| {})).unwrap();
         let (fails, works) = (ImageId(0), ImageId(1));
 
         let waiting = thread::scope(|scope| {

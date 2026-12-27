@@ -29,7 +29,7 @@ impl TestFolder {
     }
 
     fn engine(&self, sources: Vec<NamedSource>) -> Arc<Engine> {
-        let engine = Engine::start(&self.0.join("images"), sources, Box::new(drop));
+        let engine = Engine::start(&self.0.join("images"), sources, Box::new(|_, _| {}));
         Arc::new(engine.unwrap())
     }
 

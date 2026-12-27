@@ -10,6 +10,7 @@ mod tests;
 mod worker;
 
 pub use engine::{Engine, Image, StartError};
+pub use event_loop::Listener;
 pub use first_size::FirstSize;
 pub use local_file::LocalFile;
 pub use source::{Answers, Line, NamedSource, Source};

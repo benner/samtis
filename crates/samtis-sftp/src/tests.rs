@@ -37,7 +37,7 @@ impl TestFolder {
             name: "disk.img".to_string(),
             source: Box::new(source),
         }];
-        Engine::start(&self.0.join("images"), sources, Box::new(|_| {})).unwrap()
+        Engine::start(&self.0.join("images"), sources, Box::new(|_, _| {})).unwrap()
     }
 }
 
@@ -159,6 +159,18 @@ fn opening_error(answers: &[Vec<u8>]) -> io::Error {
     let (output, process) = (Box::new(io::sink()), Box::new(()));
     let opened = Connection::open(input, output, process, "/disk.img", PATIENCE);
     opened.err().unwrap()
+}
+
+#[test]
+fn text_of_the_server_cannot_control_the_terminal() {
+    let text = format!("\x1b[2J\u{9b}2J{}", "x".repeat(1000));
+    let answer = Request::new(protocol::STATUS).number(0).number(4);
+    let answer = answer.text(text.as_bytes()).into_bytes();
+
+    let error = opening_error(&[version(), answer]).to_string();
+
+    let expected = format!("the server answered:  [2J 2J{} (4)", "x".repeat(193));
+    assert_eq!(error, expected);
 }
 
 #[test]

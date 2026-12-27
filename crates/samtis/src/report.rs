@@ -41,7 +41,8 @@ impl Report {
         self.images.iter().map(line).collect()
     }
 
-    pub(crate) fn line(&mut self, event: &EventKind) -> Option<String> {
+    pub(crate) fn line(&mut self, event: &EventKind, reason: Option<String>) -> Option<String> {
+        let because = reason.map_or_else(String::new, |reason| format!(": {reason}"));
         let (image, text) = match event {
             EventKind::BlockWritten(block) => {
                 let percent = self.count(block.image)?;
@@ -49,7 +50,8 @@ impl Report {
             }
             EventKind::BlockUnreadable(block) => {
                 let position = block.number * BLOCK_SIZE;
-                let text = format!("the source does not deliver the data at byte {position}");
+                let text =
+                    format!("the source does not deliver the data at byte {position}{because}");
                 (block.image, text)
             }
             EventKind::UnreadableRetried { image, blocks } => (
@@ -58,7 +60,7 @@ impl Report {
             ),
             EventKind::LineLost { image, .. } => (*image, "the line is lost".to_string()),
             EventKind::ConnectFailed { image, pause } => {
-                let text = format!("no connection, next try in {} s", pause.as_secs());
+                let text = format!("no connection, next try in {} s{because}", pause.as_secs());
                 (*image, text)
             }
             EventKind::LineRestored {
@@ -114,7 +116,7 @@ mod tests {
 
         assert_eq!(report.start(Path::new("/m")), ["/m/disk.img: 1% is here"]);
         let lines: Vec<_> = (3..200)
-            .filter_map(|number| report.line(&written(number)))
+            .filter_map(|number| report.line(&written(number), None))
             .collect();
 
         assert_eq!(lines.len(), 99);
@@ -150,14 +152,14 @@ mod tests {
 
         let lines: Vec<_> = events
             .iter()
-            .filter_map(|event| report.line(event))
+            .filter_map(|event| report.line(event, Some("it broke".to_string())))
             .collect();
 
         let expected = [
-            "disk.img: the source does not deliver the data at byte 131072",
+            "disk.img: the source does not deliver the data at byte 131072: it broke",
             "disk.img: trying 9 unreadable blocks once more",
             "disk.img: the line is lost",
-            "disk.img: no connection, next try in 4 s",
+            "disk.img: no connection, next try in 4 s: it broke",
             "disk.img: connected again after 7 s",
         ];
         assert_eq!(lines, expected);
