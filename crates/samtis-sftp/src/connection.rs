@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::io::{self, BufReader, ErrorKind, Read, Write};
 use std::sync::mpsc::{Sender, channel};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::thread;
 use std::time::Duration;
 
@@ -9,6 +9,7 @@ use samtis_core::BLOCK_SIZE;
 use samtis_engine::{Answers, Line};
 
 use crate::protocol::{self, Answer, Request, damaged};
+use crate::watched::Watched;
 
 const READ_BUFFER_SIZE: usize = 256 * 1024;
 
@@ -64,6 +65,8 @@ impl Connection {
             let _ = requests.try_for_each(|request| output.write_all(&request));
         });
         let requested = Requested::default();
+        let watcher = Arc::new(OnceLock::new());
+        let input = Watched::new(input, watcher.clone());
         let mut receiver = Receiver {
             input: BufReader::with_capacity(READ_BUFFER_SIZE, input),
             requests: requests.clone(),
@@ -77,6 +80,7 @@ impl Connection {
             let remote_file = file.as_ref().ok().cloned();
             let _ = opened.send(file);
             if let (Some(file), Ok(answers)) = (remote_file, started.recv()) {
+                let _ = watcher.set(answers.clone());
                 let _ = receiver.deliver(&file, &answers);
                 answers.line_lost();
             }
@@ -110,7 +114,7 @@ impl Line for Connection {
 }
 
 struct Receiver {
-    input: BufReader<Box<dyn Read + Send>>,
+    input: BufReader<Watched>,
     requests: Sender<Vec<u8>>,
     requested: Requested,
 }

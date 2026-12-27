@@ -290,6 +290,7 @@ enum Fault {
     AnswerNobodyAskedFor,
     WrongKind,
     End,
+    Slow,
 }
 
 #[derive(Clone)]
@@ -345,6 +346,14 @@ impl FakeServer {
                             handle.text(b"file").into_bytes()
                         }
                         Fault::End => return Ok(()),
+                        Fault::Slow => {
+                            let answer = self.data(number, start, length);
+                            for bytes in answer.chunks(answer.len() / 9) {
+                                stream.write_all(bytes)?;
+                                thread::sleep(Duration::from_secs(2));
+                            }
+                            continue;
+                        }
                     }
                 }
             };
@@ -397,6 +406,19 @@ fn image_is_right_after_every_kind_of_fault() {
         let connected = server.connections.load(Ordering::SeqCst);
         assert_eq!(connected, connections, "{name}");
     }
+}
+
+#[test]
+fn block_that_arrives_very_slowly_does_not_cost_the_line() {
+    let folder = TestFolder::new("slow");
+    let server = FakeServer::new(Fault::Slow, 1);
+    let engine = folder.engine(server.clone());
+
+    let bytes = engine.read(IMAGE, 0, 100).unwrap();
+
+    assert!(bytes == server.content[..100]);
+    assert_eq!(server.connections.load(Ordering::SeqCst), 1);
+    assert_eq!(server.reads.load(Ordering::SeqCst), 1);
 }
 
 #[test]

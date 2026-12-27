@@ -69,6 +69,19 @@ fn every_block_that_arrives_starts_the_time_again() {
 }
 
 #[test]
+fn line_that_brings_only_a_part_of_a_block_is_not_silent() {
+    let mut core = new_core();
+    core.handle(at(0), read(1));
+    core.handle(at(10), Input::LineAlive(IMAGE));
+
+    let checked = core.handle(at(15), Input::Woke);
+    let due = core.handle(at(25), Input::Woke);
+
+    assert_eq!(checked.actions, [Action::WakeAt(at(25))]);
+    assert!(is_disconnected(&due));
+}
+
+#[test]
 fn line_without_requests_may_be_silent() {
     let mut core = new_core();
     core.handle(at(0), read(1));

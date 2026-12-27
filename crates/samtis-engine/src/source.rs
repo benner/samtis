@@ -37,6 +37,11 @@ impl Answers {
         });
     }
 
+    pub fn line_alive(&self) {
+        let (image, line) = (self.image, self.line);
+        let _ = self.messages.send(Message::LineAlive { image, line });
+    }
+
     pub fn line_lost(&self) {
         let (image, line) = (self.image, self.line);
         let _ = self.messages.send(Message::LineLost { image, line });

@@ -622,6 +622,31 @@ fn read_whose_answer_got_lost_is_answered_by_a_new_line() {
 }
 
 #[test]
+fn very_slow_line_is_kept_and_no_block_is_given_up() {
+    let conditions = Conditions {
+        image_sizes: vec![6 * BLOCK_SIZE; 2],
+        bytes_per_second: 3_000,
+        reads: vec![read(1_000, DISK_C, 4)],
+        ..conditions(&[])
+    };
+
+    let report = run_in(&conditions, 1, &mut Core::new(&[])).unwrap();
+
+    let is_trouble = |kind: &EventKind| {
+        matches!(
+            kind,
+            EventKind::LineSilent { .. }
+                | EventKind::LineLost { .. }
+                | EventKind::BlockSuspected { .. }
+                | EventKind::BlockUnreadable(_)
+        )
+    };
+    assert_eq!(kinds(&report).find(is_trouble), None);
+    let is_written = |kind: &EventKind| matches!(kind, EventKind::BlockWritten(_));
+    assert_eq!(kinds(&report).filter(is_written).count(), 12);
+}
+
+#[test]
 fn only_the_block_that_stalls_the_server_stays_missing() {
     for (stalls, tries, is_missing) in [(2, 1, false), (5, 3, false), (100, 6, true)] {
         let stalling = Block {
