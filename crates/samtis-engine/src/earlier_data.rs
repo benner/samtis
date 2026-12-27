@@ -17,20 +17,22 @@ pub(crate) fn is_from(
     size: u64,
     saved: &[u64],
 ) -> io::Result<bool> {
+    if saved.is_empty() {
+        return Ok(true);
+    }
     let mut samples = BTreeMap::new();
     for number in spread(saved, BLOCKS_LOOKED_AT) {
         let start = number * BLOCK_SIZE;
         let mut bytes = vec![0; BLOCK_SIZE.min(size - start) as usize];
         data.read(start, &mut bytes)?;
-        if bytes.iter().any(|&byte| byte != 0) {
-            samples.insert(number, bytes);
-        }
+        samples.insert(number, bytes);
     }
-    let numbers: Vec<u64> = samples.keys().copied().collect();
-    let numbers = spread(&numbers, BLOCKS_COMPARED);
-    if numbers.is_empty() {
-        return Ok(true);
-    }
+    let (empty, with_data): (Vec<u64>, Vec<u64>) = samples
+        .keys()
+        .partition(|number| samples[number].iter().all(|&byte| byte == 0));
+    let mut numbers = spread(&with_data, BLOCKS_COMPARED);
+    numbers.extend(spread(&empty, BLOCKS_COMPARED));
+    numbers.truncate(BLOCKS_COMPARED);
     let (messages, received) = channel();
     let (image, line) = (ImageId(0), 0);
     let mut line = source.connect(Answers {
@@ -41,18 +43,27 @@ pub(crate) fn is_from(
     for &number in &numbers {
         line.request(number);
     }
+    let mut is_compared = false;
     for _ in numbers {
-        match received.recv_timeout(ANSWER_TIME_LIMIT) {
-            Ok(Message::Answer {
-                block,
-                bytes: Ok(bytes),
-                ..
-            }) if samples[&block.number] != bytes => return Ok(false),
-            Ok(Message::Answer { .. }) => {}
-            _ => return Err(ErrorKind::ConnectionAborted.into()),
+        let Ok(Message::Answer { block, bytes, .. }) = received.recv_timeout(ANSWER_TIME_LIMIT)
+        else {
+            return Err(ErrorKind::ConnectionAborted.into());
+        };
+        let sample = &samples[&block.number];
+        if let Some(bytes) = bytes.ok().filter(|bytes| bytes.len() == sample.len()) {
+            if bytes != *sample {
+                return Ok(false);
+            }
+            is_compared = true;
         }
     }
-    Ok(true)
+    if is_compared {
+        Ok(true)
+    } else {
+        Err(io::Error::other(
+            "none of the saved blocks can be read again, so nobody knows if this is the same disk",
+        ))
+    }
 }
 
 fn spread(numbers: &[u64], count: usize) -> Vec<u64> {
