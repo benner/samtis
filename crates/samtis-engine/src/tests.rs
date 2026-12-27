@@ -107,6 +107,7 @@ enum Behavior {
     LosesTheLine,
     AnswersTooLittle,
     Fails,
+    FailsOnce,
 }
 
 struct Shared {
@@ -206,6 +207,11 @@ impl Line for TestLine {
             Behavior::Fails => self
                 .answers
                 .answer(block, Err(io::Error::other("bad sector"))),
+            Behavior::FailsOnce => {
+                shared.behavior = Behavior::Works;
+                let error = io::Error::other("bad sector");
+                self.answers.answer(block, Err(error));
+            }
         }
     }
 }
@@ -438,22 +444,38 @@ fn other_disk_behind_the_same_name_is_refused() {
 }
 
 #[test]
-fn restart_compares_only_what_the_source_can_deliver() {
+fn restart_compares_what_the_source_can_deliver() {
     let folder = TestFolder::new("compare");
     let source = TestSource::new(20, Behavior::Works);
     download_some_blocks(&folder, source.named().remove(0));
 
     source.set(Behavior::LosesTheLine);
-    let lost = folder.error(source.named());
-    source.set(Behavior::Fails);
+    assert_eq!(
+        folder.error(source.named()),
+        "test://source: connection aborted"
+    );
+    source.set(Behavior::FailsOnce);
     let (engine, _events) = folder.start(source.named());
 
-    assert_eq!(lost, "test://source: connection aborted");
     assert!(engine.read(IMAGE, 5 * BLOCK_SIZE, BLOCK_SIZE).unwrap() == source.block(5));
 }
 
 #[test]
-fn empty_blocks_are_not_compared() {
+fn restart_is_refused_when_nothing_can_be_compared() {
+    let folder = TestFolder::new("compare-nothing");
+    let source = TestSource::new(20, Behavior::Works);
+    download_some_blocks(&folder, source.named().remove(0));
+
+    for behavior in [Behavior::Fails, Behavior::AnswersTooLittle] {
+        source.set(behavior);
+        let error = folder.error(source.named());
+        let start = "test://source: none of the saved blocks can be read again";
+        assert!(error.starts_with(start), "{error}");
+    }
+}
+
+#[test]
+fn empty_blocks_are_compared_too() {
     let folder = TestFolder::new("compare-empty");
     let source = TestSource::new(20, Behavior::Works);
     let (engine, events) = folder.start(source.named());
@@ -461,10 +483,33 @@ fn empty_blocks_are_not_compared() {
     wait_until_saved(&events, 1);
     drop(engine);
 
+    let mut other = source.clone();
+    other.bytes = Arc::new(vec![1; source.bytes.len()]);
+    let error = folder.error(other.named());
     let (engine, _events) = folder.start(source.named());
 
+    assert!(error.contains("its data differs"), "{error}");
     assert_eq!(engine.images().next().unwrap().blocks_at_start, 1);
-    assert_eq!(source.requested(), [3]);
+    assert_eq!(source.requested(), [3, 3, 3]);
+}
+
+#[test]
+fn few_blocks_are_compared_and_those_with_data_first() {
+    let folder = TestFolder::new("compare-few");
+    let source = TestSource::new(100, Behavior::Works);
+    let (engine, events) = folder.start(source.named());
+    engine.read(IMAGE, 0, 100 * BLOCK_SIZE).unwrap();
+    wait_until_saved(&events, 100);
+    drop(engine);
+
+    folder.start(source.named());
+
+    let compared = source.requested().split_off(100);
+    assert_eq!(compared.len(), 16);
+    assert!(
+        compared.iter().all(|number| number % 5 != 3),
+        "{compared:?}"
+    );
 }
 
 #[test]
