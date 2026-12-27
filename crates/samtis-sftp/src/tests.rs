@@ -456,6 +456,37 @@ fn image_is_read_from_a_real_ssh_server() {
 }
 
 #[test]
+fn settings_for_interactive_use_do_not_matter() {
+    let server = SshServer::start("settings");
+    let expected = content(100);
+    fs::write(server.folder.0.join("disk.img"), &expected).unwrap();
+    let shared = server.folder.0.join("shared");
+    let config = server.folder.0.join("client");
+    let settings = format!(
+        "ControlMaster auto\nControlPath {}\nForwardAgent yes\nForwardX11 yes\n\
+         PermitLocalCommand yes\nLocalCommand echo hello\nRemoteCommand tmux attach\n\
+         RequestTTY force\n",
+        shared.display()
+    );
+    let all = fs::read_to_string(&config).unwrap() + &settings;
+    fs::write(&config, all).unwrap();
+    let source = server.source("disk.img");
+    let mut shows_settings = server.source("disk.img");
+    shows_settings.program.push("-G".to_string());
+
+    let used = shows_settings.command().output().unwrap();
+    let engine = server.folder.engine(source);
+    let bytes = engine.read(IMAGE, 0, 100).unwrap();
+
+    assert!(bytes == expected);
+    assert!(!shared.exists());
+    let used = String::from_utf8(used.stdout).unwrap();
+    for setting in ["forwardagent no", "forwardx11 no"] {
+        assert!(used.lines().any(|line| line == setting), "{used}");
+    }
+}
+
+#[test]
 fn one_ssh_process_is_enough_and_ends_with_the_engine() {
     let server = SshServer::start("process");
     fs::write(server.folder.0.join("disk.img"), content(100)).unwrap();
