@@ -18,6 +18,10 @@ jobs:
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1  # stable
       - name: Let programs share their mounts
         run: echo user_allow_other | sudo tee --append /etc/fuse.conf
+      - name: Install strace
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes strace
       - run: cargo build --locked
       - run: cargo test --locked
   root:
@@ -74,6 +78,10 @@ jobs:
           tool: cargo-llvm-cov
       - name: Let programs share their mounts
         run: echo user_allow_other | sudo tee --append /etc/fuse.conf
+      - name: Install strace
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes strace
       - name: Measure coverage
         env:
           PR_NUMBER: ${{ github.event.number }}

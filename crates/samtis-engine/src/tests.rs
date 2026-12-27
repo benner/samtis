@@ -5,7 +5,7 @@ use std::io;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
-use std::process;
+use std::process::{self, Command};
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -468,6 +468,44 @@ fn download_some_blocks(folder: &TestFolder, source: NamedSource) {
     drop(engine);
     wait_until_saved(&events, 2);
     assert_eq!(events.try_recv(), Err(TryRecvError::Disconnected));
+}
+
+#[test]
+fn two_blocks_are_saved() {
+    let folder = TestFolder::new("two-blocks");
+    let source = TestSource::new(20, Behavior::Works);
+    download_some_blocks(&folder, source.named().remove(0));
+}
+
+#[test]
+fn data_is_synced_before_the_map_is_written() {
+    let folder = TestFolder::new("order");
+    let list = folder.0.join("calls");
+    let mut command = Command::new("strace");
+    command.args(["-f", "-y", "-e", "trace=pwrite64,fdatasync", "-o"]);
+    command.arg(&list).arg(env::current_exe().unwrap());
+    let output = command.args(["--exact", "tests::two_blocks_are_saved"]);
+    let output = output.output().expect("strace is installed");
+    assert!(output.status.success(), "{output:?}");
+
+    let list = fs::read_to_string(list).unwrap();
+    let call = |line: &str| {
+        let (_, call) = line.split_once(' ')?;
+        let (name, rest) = call.trim_start().split_once('(')?;
+        let (path, _) = rest.split_once('<')?.1.split_once('>')?;
+        let file = path.rsplit('/').next()?;
+        (file != "test.img.map.new").then(|| format!("{name} {file}"))
+    };
+    let calls: Vec<String> = list.lines().filter_map(call).collect();
+
+    let expected = [
+        "pwrite64 test.img.partial",
+        "pwrite64 test.img.partial",
+        "fdatasync test.img.partial",
+        "pwrite64 test.img.map",
+        "fdatasync test.img.map",
+    ];
+    assert_eq!(calls, expected);
 }
 
 #[test]
