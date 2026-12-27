@@ -12,7 +12,7 @@ use std::time::Duration;
 use samtis_core::BLOCK_SIZE;
 use samtis_engine::{Answers, Engine, Line, LocalFile, NamedSource, Source};
 
-use crate::Mount;
+use crate::{Access, Mount};
 
 struct TestFolder(PathBuf);
 
@@ -34,7 +34,7 @@ impl TestFolder {
     }
 
     fn mount(&self, sources: Vec<NamedSource>) -> Mount {
-        Mount::new(self.engine(sources), &self.mounted(), || {}).unwrap()
+        Mount::new(self.engine(sources), &self.mounted(), Access::Owner, || {}).unwrap()
     }
 
     fn local(&self, name: &str, bytes: &[u8]) -> NamedSource {
@@ -268,7 +268,7 @@ fn unmount_from_outside_is_reported() {
     let engine = folder.engine(vec![folder.local("disk.img", b"data")]);
     let (ended, end) = channel();
     let at_the_end = move || ended.send(()).unwrap();
-    let mount = Mount::new(engine, &folder.mounted(), at_the_end).unwrap();
+    let mount = Mount::new(engine, &folder.mounted(), Access::Owner, at_the_end).unwrap();
     assert!(end.recv_timeout(Duration::from_millis(100)).is_err());
 
     let mut unmount = Command::new("fusermount3");
@@ -298,8 +298,8 @@ fn only_an_empty_folder_is_used() {
     let engine = folder.engine(vec![folder.local("disk.img", b"data")]);
     fs::write(folder.mounted().join("file"), "mine").unwrap();
 
-    let not_empty = Mount::new(engine.clone(), &folder.mounted(), || {});
-    let missing = Mount::new(engine, &folder.0.join("missing"), || {});
+    let not_empty = Mount::new(engine.clone(), &folder.mounted(), Access::Owner, || {});
+    let missing = Mount::new(engine, &folder.0.join("missing"), Access::Owner, || {});
 
     let error = |result: io::Result<Mount>| result.err().unwrap().kind();
     assert_eq!(error(not_empty), ErrorKind::DirectoryNotEmpty);
