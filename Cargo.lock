@@ -314,6 +314,7 @@ dependencies = [
 name = "samtis-sftp"
 version = "0.1.0"
 dependencies = [
+ "rustix",
  "samtis-core",
  "samtis-engine",
 ]

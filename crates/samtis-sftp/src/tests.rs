@@ -396,6 +396,12 @@ fn every_block_is_asked_for_once() {
     assert_eq!(server.reads.load(Ordering::SeqCst), 4);
 }
 
+fn server_program() -> &'static str {
+    let programs = ["/usr/sbin/sshd", "/usr/bin/sshd"];
+    let program = programs.into_iter().find(|path| Path::new(path).exists());
+    program.expect("sshd is installed")
+}
+
 struct SshServer {
     folder: TestFolder,
     port: u16,
@@ -429,9 +435,7 @@ impl SshServer {
              UserKnownHostsFile {path}/known\n"
         );
         fs::write(folder.0.join("client"), client).unwrap();
-        let programs = ["/usr/sbin/sshd", "/usr/bin/sshd"];
-        let program = programs.iter().find(|path| Path::new(path).exists());
-        let process = Command::new(program.expect("sshd is installed"))
+        let process = Command::new(server_program())
             .args(["-D", "-e", "-f"])
             .arg(folder.0.join("server"))
             .stderr(Stdio::null())
@@ -539,6 +543,37 @@ fn one_ssh_process_is_enough_and_ends_with_the_engine() {
     assert_eq!(processes.lines().count(), 1);
     assert!(was_running);
     assert!(!process.exists());
+}
+
+#[test]
+fn proxy_of_ssh_ends_with_it() {
+    let server = SshServer::start("proxy");
+    let path = server.folder.0.display();
+    fs::write(server.folder.0.join("disk.img"), content(100)).unwrap();
+    let (list, config) = (
+        server.folder.0.join("proxy"),
+        server.folder.0.join("client"),
+    );
+    let program = server_program();
+    let proxy = format!("echo $$ > {path}/proxy\n{program} -i -f {path}/server\nsleep 60\n");
+    fs::write(server.folder.0.join("script"), proxy).unwrap();
+    let all = fs::read_to_string(&config).unwrap() + &format!("ProxyCommand sh {path}/script\n");
+    fs::write(&config, all).unwrap();
+
+    let source = server.source("disk.img");
+    let size = source.size().unwrap();
+    let process = fs::read_to_string(list).unwrap();
+    let process = Path::new("/proc").join(process.trim());
+    let was_running = process.exists();
+    drop(source);
+
+    assert_eq!(size, 100);
+    assert!(was_running);
+    let stopped = Instant::now();
+    while process.exists() {
+        assert!(stopped.elapsed() < PATIENCE, "the proxy is still running");
+        thread::sleep(Duration::from_millis(10));
+    }
 }
 
 #[test]
