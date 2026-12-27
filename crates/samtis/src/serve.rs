@@ -39,6 +39,7 @@ pub(crate) fn serve(
     folder: &Path,
     mount: &Path,
     access: Access,
+    on_line_loss: OnLineLoss,
     addresses: &[String],
 ) -> Result<(), Box<dyn Error>> {
     let sources = addresses.iter().map(|address| source(address));
@@ -54,7 +55,7 @@ pub(crate) fn serve(
     let engine = Arc::new(Engine::start(
         folder,
         sources,
-        OnLineLoss::Fail,
+        on_line_loss,
         Box::new(send_event),
     )?);
     listen_to_signals(notices.clone())?;
