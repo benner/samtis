@@ -3,12 +3,12 @@ use std::fs;
 use std::io::{self, ErrorKind, Write};
 use std::path::Path;
 use std::process::{self, Command};
-use std::sync::Arc;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use samtis_core::{Event, EventKind};
+use samtis_core::Event;
 use samtis_engine::{Engine, LocalFile, NamedSource, OnLineLoss};
 use samtis_mount::{Access, Mount};
 use samtis_sftp::{Sftp, has_password};
@@ -21,7 +21,7 @@ const PAUSE_BETWEEN_UNMOUNTS: Duration = Duration::from_secs(1);
 const FORCED_STOP_TIME_LIMIT: Duration = Duration::from_secs(10);
 
 enum Notice {
-    Event(EventKind, Option<String>),
+    Line(String),
     EngineStopped,
     Signal,
     Unmounted,
@@ -32,6 +32,16 @@ struct Listener(Sender<Notice>);
 impl Drop for Listener {
     fn drop(&mut self) {
         let _ = self.0.send(Notice::EngineStopped);
+    }
+}
+
+#[derive(Clone, Default)]
+struct SharedReport(Arc<OnceLock<Mutex<Report>>>);
+
+impl SharedReport {
+    fn get(&self) -> MutexGuard<'_, Report> {
+        let report = self.0.wait().lock();
+        report.unwrap_or_else(PoisonError::into_inner)
     }
 }
 
@@ -48,9 +58,13 @@ pub(crate) fn serve(
     let at_mount = |error| format!("{}: {error}", mount.display());
     prepare_mount_folder(mount).map_err(at_mount)?;
     let listener = Listener(notices.clone());
+    let report = SharedReport::default();
+    let events = report.clone();
     let send_event = move |event: Event, reason: Option<&str>| {
         let reason = reason.map(str::to_string);
-        let _ = listener.0.send(Notice::Event(event.kind, reason));
+        if let Some(line) = events.get().line(&event.kind, reason) {
+            let _ = listener.0.send(Notice::Line(line));
+        }
     };
     let engine = Arc::new(Engine::start(
         folder,
@@ -58,22 +72,23 @@ pub(crate) fn serve(
         on_line_loss,
         Box::new(send_event),
     )?);
+    let _ = report.0.set(Mutex::new(Report::new(engine.images())));
     listen_to_signals(notices.clone())?;
     let at_the_end = move || {
         let _ = notices.send(Notice::Unmounted);
     };
     let mounted = Mount::new(engine.clone(), mount, access, at_the_end).map_err(at_mount)?;
-    let mut report = Report::new(engine.images());
-    for line in report.start(mount) {
+    let lines = report.get().start(mount);
+    for line in lines {
         print(&line);
     }
     engine.start_background();
-    let end = wait_for_the_end(&received, &engine, &mounted, &mut report);
+    let end = wait_for_the_end(&received, &mounted);
     let unmounted = mounted.unmount().map_err(at_mount);
     engine.stop();
     let failures = engine.images().filter_map(|image| {
         let failure = engine.failure(image.id)?;
-        Some(report.failed_disk(image.id, failure))
+        Some(report.get().failed_disk(image.id, failure))
     });
     let has_crashed = matches!(end, Notice::EngineStopped);
     let crash = has_crashed.then_some("stopped because of an internal error".to_string());
@@ -110,12 +125,7 @@ fn print(line: &str) {
     let _ = writeln!(io::stdout(), "{line}");
 }
 
-fn wait_for_the_end(
-    received: &Receiver<Notice>,
-    engine: &Engine,
-    mounted: &Mount,
-    report: &mut Report,
-) -> Notice {
+fn wait_for_the_end(received: &Receiver<Notice>, mounted: &Mount) -> Notice {
     let mut next_unmount: Option<Instant> = None;
     loop {
         let notice = match next_unmount {
@@ -134,24 +144,11 @@ fn wait_for_the_end(
             }
         }
         match notice {
-            Ok(Notice::Event(event, reason)) => print_event(event, reason, engine, report),
+            Ok(Notice::Line(line)) => print(&line),
             Err(RecvTimeoutError::Timeout) => {}
             Ok(Notice::Signal) if is_first_signal => {}
             end => return end.unwrap_or(Notice::EngineStopped),
         }
-    }
-}
-
-fn print_event(event: EventKind, reason: Option<String>, engine: &Engine, report: &mut Report) {
-    let line = match event {
-        EventKind::DiskFailed { image, .. } => {
-            let failure = engine.failure(image);
-            failure.map(|error| report.failed_disk(image, error))
-        }
-        event => report.line(&event, reason),
-    };
-    if let Some(line) = line {
-        print(&line);
     }
 }
 
