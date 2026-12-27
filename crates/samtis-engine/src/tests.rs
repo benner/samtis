@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use crate::{Answers, Engine, Line, LocalFile, NamedSource, Source};
+use crate::{Answers, Engine, Line, LocalFile, NamedSource, OnLineLoss, Source};
 use samtis_core::{BLOCK_SIZE, Event, EventKind, ImageId};
 
 const IMAGE: ImageId = ImageId(0);
@@ -42,12 +42,23 @@ impl TestFolder {
         let listener = move |event, _: Option<&str>| {
             let _ = events.send(event);
         };
-        let engine = Engine::start(&self.images(), sources, Box::new(listener)).unwrap();
+        let engine = Engine::start(
+            &self.images(),
+            sources,
+            OnLineLoss::Fail,
+            Box::new(listener),
+        )
+        .unwrap();
         (engine, received)
     }
 
     fn error(&self, sources: Vec<NamedSource>) -> String {
-        let result = Engine::start(&self.images(), sources, Box::new(|_, _| {}));
+        let result = Engine::start(
+            &self.images(),
+            sources,
+            OnLineLoss::Fail,
+            Box::new(|_, _| {}),
+        );
         result.err().unwrap().to_string()
     }
 }
@@ -421,7 +432,13 @@ fn events_come_with_the_reason() {
             let _ = reasons.send((event.kind, reason.to_string()));
         }
     };
-    let engine = Engine::start(&folder.images(), source.named(), Box::new(listener)).unwrap();
+    let engine = Engine::start(
+        &folder.images(),
+        source.named(),
+        OnLineLoss::Fail,
+        Box::new(listener),
+    )
+    .unwrap();
 
     engine.read(IMAGE, 0, 1).unwrap_err();
     source.set(Behavior::Fails);

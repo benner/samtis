@@ -10,7 +10,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use samtis_core::{BLOCK_SIZE, ImageId};
-use samtis_engine::{Answers, Engine, Line, NamedSource, Source};
+use samtis_engine::{Answers, Engine, Line, NamedSource, OnLineLoss, Source};
 
 use crate::address::Address;
 use crate::connection::Connection;
@@ -37,7 +37,13 @@ impl TestFolder {
             name: "disk.img".to_string(),
             source: Box::new(source),
         }];
-        Engine::start(&self.0.join("images"), sources, Box::new(|_, _| {})).unwrap()
+        Engine::start(
+            &self.0.join("images"),
+            sources,
+            OnLineLoss::Fail,
+            Box::new(|_, _| {}),
+        )
+        .unwrap()
     }
 }
 

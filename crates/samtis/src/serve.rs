@@ -9,7 +9,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use samtis_core::{Event, EventKind};
-use samtis_engine::{Engine, LocalFile, NamedSource};
+use samtis_engine::{Engine, LocalFile, NamedSource, OnLineLoss};
 use samtis_mount::{Access, Mount};
 use samtis_sftp::Sftp;
 use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
@@ -39,6 +39,7 @@ pub(crate) fn serve(
     folder: &Path,
     mount: &Path,
     access: Access,
+    on_line_loss: OnLineLoss,
     addresses: &[String],
 ) -> Result<(), Box<dyn Error>> {
     let sources = addresses.iter().map(|address| source(address));
@@ -51,7 +52,12 @@ pub(crate) fn serve(
         let reason = reason.map(str::to_string);
         let _ = listener.0.send(Notice::Event(event.kind, reason));
     };
-    let engine = Arc::new(Engine::start(folder, sources, Box::new(send_event))?);
+    let engine = Arc::new(Engine::start(
+        folder,
+        sources,
+        on_line_loss,
+        Box::new(send_event),
+    )?);
     listen_to_signals(notices.clone())?;
     let at_the_end = move || {
         let _ = notices.send(Notice::Unmounted);

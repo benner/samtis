@@ -1,12 +1,30 @@
 use std::path::PathBuf;
 
-use clap::{Parser, Subcommand};
+use clap::{Parser, Subcommand, ValueEnum};
+use samtis_engine::OnLineLoss;
 
 #[derive(Parser)]
 #[command(version, about)]
 pub(crate) struct Arguments {
     #[command(subcommand)]
     pub(crate) command: Command,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+pub(crate) enum LineLossChoice {
+    #[value(help = "Fails after 60 seconds")]
+    Error,
+    #[value(help = "Waits until the line is back")]
+    Wait,
+}
+
+impl From<LineLossChoice> for OnLineLoss {
+    fn from(choice: LineLossChoice) -> Self {
+        match choice {
+            LineLossChoice::Error => Self::Fail,
+            LineLossChoice::Wait => Self::Wait,
+        }
+    }
 }
 
 #[derive(Subcommand)]
@@ -26,10 +44,43 @@ pub(crate) enum Command {
         )]
         allow_root: bool,
         #[arg(
+            long,
+            value_enum,
+            default_value_t = LineLossChoice::Error,
+            help = "What a read of missing data does while the line is lost"
+        )]
+        on_line_loss: LineLossChoice,
+        #[arg(
             required = true,
             value_name = "ADDRESS",
             help = "sftp://server/path/disk.img or file:///path/disk.img"
         )]
         addresses: Vec<String>,
     },
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_wait_for_the_line_only_when_asked() {
+        for (options, expected) in [
+            (&[][..], OnLineLoss::Fail),
+            (&["--on-line-loss", "error"], OnLineLoss::Fail),
+            (&["--on-line-loss", "wait"], OnLineLoss::Wait),
+        ] {
+            let start = [
+                "samtis",
+                "serve",
+                "--folder",
+                "images",
+                "sftp://server/disk.img",
+            ];
+            let arguments = Arguments::parse_from(start.iter().chain(options));
+            let Command::Serve { on_line_loss, .. } = arguments.command;
+
+            assert_eq!(OnLineLoss::from(on_line_loss), expected);
+        }
+    }
 }

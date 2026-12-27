@@ -244,7 +244,8 @@ fn closed_output_does_not_stop_anything() {
     let folder = TestFolder::new("closed-output");
     let (address, content) = folder.image("disk.img", 30_000_000);
     let mount = folder.images().join("mount");
-    let mut program = Program::start(&mut folder.command(&[&address]), mount);
+    let mut command = folder.command(&["--on-line-loss", "wait", &address]);
+    let mut program = Program::start(&mut command, mount);
     program.wait_for("disk.img: 0% is here");
     let (closed, _) = io::pipe().unwrap();
     program.lines = BufReader::new(Box::new(closed));

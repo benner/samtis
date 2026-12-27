@@ -10,7 +10,7 @@ use std::thread;
 use std::time::Duration;
 
 use samtis_core::BLOCK_SIZE;
-use samtis_engine::{Answers, Engine, Line, LocalFile, NamedSource, Source};
+use samtis_engine::{Answers, Engine, Line, LocalFile, NamedSource, OnLineLoss, Source};
 
 use crate::{Access, Mount};
 
@@ -29,7 +29,12 @@ impl TestFolder {
     }
 
     fn engine(&self, sources: Vec<NamedSource>) -> Arc<Engine> {
-        let engine = Engine::start(&self.0.join("images"), sources, Box::new(|_, _| {}));
+        let engine = Engine::start(
+            &self.0.join("images"),
+            sources,
+            OnLineLoss::Fail,
+            Box::new(|_, _| {}),
+        );
         Arc::new(engine.unwrap())
     }
 

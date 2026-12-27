@@ -46,6 +46,21 @@ pub struct Image {
     pub blocks_at_start: u64,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OnLineLoss {
+    Fail,
+    Wait,
+}
+
+impl OnLineLoss {
+    fn apply(self, core: Core) -> Core {
+        match self {
+            Self::Fail => core,
+            Self::Wait => core.wait_for_lost_lines(),
+        }
+    }
+}
+
 struct SharedImage {
     image: Image,
     data: Arc<DataFile>,
@@ -63,6 +78,7 @@ impl Engine {
     pub fn start(
         path: &Path,
         sources: Vec<NamedSource>,
+        on_line_loss: OnLineLoss,
         listener: Listener,
     ) -> Result<Self, StartError> {
         let mut folder = Folder::open(path).map_err(StartError::Store)?;
@@ -136,7 +152,7 @@ impl Engine {
             });
         }
         let sizes: Vec<u64> = images.iter().map(|shared| shared.image.size).collect();
-        let core = Core::resume(&sizes, saved);
+        let core = on_line_loss.apply(Core::resume(&sizes, saved));
         let mut event_loop = EventLoop::new(core, states, messages.clone(), listener);
         let mut threads = vec![thread::spawn(move || event_loop.run(&waiting))];
         threads.extend(workers);
@@ -202,6 +218,10 @@ impl Drop for Engine {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
+    use samtis_core::{Action, Input, READ_TIME_LIMIT, ReadId};
+
     use super::*;
     use crate::local_file::LocalFile;
     use crate::source::Line;
@@ -227,6 +247,26 @@ mod tests {
     }
 
     #[test]
+    fn reads_get_a_time_limit_only_when_they_shall_fail() {
+        for (on_line_loss, is_limited) in [(OnLineLoss::Fail, true), (OnLineLoss::Wait, false)] {
+            let mut core = on_line_loss.apply(Core::new(&[5]));
+            let image = ImageId(0);
+            let read = Input::ReadArrived {
+                image,
+                read: ReadId(1),
+                offset: 0,
+                length: 5,
+            };
+            core.handle(Duration::ZERO, read);
+
+            let lost = core.handle(Duration::ZERO, Input::LineLost(image));
+
+            let limit = Action::WakeAt(READ_TIME_LIMIT);
+            assert_eq!(lost.actions.contains(&limit), is_limited);
+        }
+    }
+
+    #[test]
     fn failed_disk_ends_only_the_reads_of_its_image() {
         let path = std::env::temp_dir().join(format!("samtis-engine-{}", std::process::id()));
         std::fs::create_dir_all(&path).unwrap();
@@ -241,7 +281,7 @@ mod tests {
                 source: Box::new(LocalFile::new(&path.join("source")).unwrap()),
             },
         ];
-        let engine = Engine::start(&path, sources, Box::new(|_, _| {})).unwrap();
+        let engine = Engine::start(&path, sources, OnLineLoss::Fail, Box::new(|_, _| {})).unwrap();
         let (fails, works) = (ImageId(0), ImageId(1));
 
         let waiting = thread::scope(|scope| {
