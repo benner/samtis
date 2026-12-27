@@ -300,6 +300,22 @@ fn image_over_ssh_survives_ctrl_c_in_a_terminal() {
 }
 
 #[test]
+fn last_words_of_ssh_are_printed_with_the_image_name() {
+    let folder = TestFolder::new("refusing-ssh");
+    let address = "sftp://server/disk.img";
+    let programs = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/programs/refusing");
+    let path = format!("{programs}:{}", env::var("PATH").unwrap());
+
+    let output = folder.command(&[address]).env("PATH", path).output();
+
+    let output = output.unwrap();
+    let expected = "disk.img: Permission denied (publickey).\n\
+                    samtis: sftp://server/disk.img: ssh ended without a connection\n";
+    assert_eq!(String::from_utf8(output.stderr).unwrap(), expected);
+    assert_eq!(output.status.code(), Some(1));
+}
+
+#[test]
 fn unmount_from_outside_ends_the_program() {
     let folder = TestFolder::new("outside");
     let (address, _) = folder.image("disk.img", 100);

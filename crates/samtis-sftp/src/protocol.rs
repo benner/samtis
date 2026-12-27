@@ -1,5 +1,7 @@
 use std::io::{self, ErrorKind, Read};
 
+use crate::messages::printable;
+
 pub(crate) const INIT: u8 = 1;
 pub(crate) const VERSION: u8 = 2;
 pub(crate) const OPEN: u8 = 3;
@@ -110,17 +112,7 @@ impl Answer {
             _ => ErrorKind::Other,
         };
         let text = self.text().unwrap_or_default();
-        let text: String = String::from_utf8_lossy(text)
-            .chars()
-            .take(LONGEST_ERROR_TEXT)
-            .map(|character| {
-                if character.is_control() {
-                    ' '
-                } else {
-                    character
-                }
-            })
-            .collect();
+        let text: String = printable(text).chars().take(LONGEST_ERROR_TEXT).collect();
         io::Error::new(kind, format!("the server answered: {text} ({code})"))
     }
 
