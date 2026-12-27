@@ -2,10 +2,11 @@ use std::error::Error;
 use std::fs;
 use std::io::{self, ErrorKind, Write};
 use std::path::Path;
-use std::process::Command;
+use std::process::{self, Command};
 use std::sync::Arc;
-use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::thread;
+use std::time::{Duration, Instant};
 
 use samtis_core::{Event, EventKind};
 use samtis_engine::{Engine, LocalFile, NamedSource};
@@ -15,6 +16,9 @@ use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
 use signal_hook::iterator::Signals;
 
 use crate::report::Report;
+
+const PAUSE_BETWEEN_UNMOUNTS: Duration = Duration::from_secs(1);
+const FORCED_STOP_TIME_LIMIT: Duration = Duration::from_secs(10);
 
 enum Notice {
     Event(Event),
@@ -57,7 +61,7 @@ pub(crate) fn serve(
         print(&line);
     }
     engine.start_background();
-    let end = wait_for_the_end(&received, &engine, &mut report);
+    let end = wait_for_the_end(&received, &engine, &mounted, &mut report);
     let unmounted = mounted.unmount().map_err(at_mount);
     engine.stop();
     let failures = engine.images().filter_map(|image| {
@@ -85,9 +89,12 @@ fn listen_to_signals(notices: Sender<Notice>) -> io::Result<()> {
         signals.handle().add_signal(SIGHUP)?;
     }
     thread::spawn(move || {
-        for _ in signals.forever() {
+        for _ in signals.forever().take(2) {
             let _ = notices.send(Notice::Signal);
         }
+        thread::sleep(FORCED_STOP_TIME_LIMIT);
+        let _ = writeln!(io::stderr(), "samtis: stopped before everything was saved");
+        process::exit(1);
     });
     Ok(())
 }
@@ -96,22 +103,48 @@ fn print(line: &str) {
     let _ = writeln!(io::stdout(), "{line}");
 }
 
-fn wait_for_the_end(received: &Receiver<Notice>, engine: &Engine, report: &mut Report) -> Notice {
+fn wait_for_the_end(
+    received: &Receiver<Notice>,
+    engine: &Engine,
+    mounted: &Mount,
+    report: &mut Report,
+) -> Notice {
+    let mut next_unmount: Option<Instant> = None;
     loop {
-        let event = match received.recv() {
-            Ok(Notice::Event(event)) => event,
-            end => return end.unwrap_or(Notice::EngineStopped),
+        let notice = match next_unmount {
+            Some(time) => received.recv_timeout(time.saturating_duration_since(Instant::now())),
+            None => received.recv().map_err(RecvTimeoutError::from),
         };
-        let line = match event.kind {
-            EventKind::DiskFailed { image, .. } => {
-                let failure = engine.failure(image);
-                failure.map(|error| report.failed_disk(image, error))
+        let is_first_signal = matches!(notice, Ok(Notice::Signal)) && next_unmount.is_none();
+        if is_first_signal || next_unmount.is_some_and(|time| time <= Instant::now()) {
+            next_unmount = Some(Instant::now() + PAUSE_BETWEEN_UNMOUNTS);
+            let error = mounted.unmount_if_free().err().map(|error| error.kind());
+            if error.is_some_and(|error| error != ErrorKind::ResourceBusy) {
+                return Notice::Signal;
             }
-            kind => report.line(&kind),
-        };
-        if let Some(line) = line {
-            print(&line);
+            if error.is_some() && is_first_signal {
+                print("still in use, stops when it is free; press Ctrl+C again to stop now");
+            }
         }
+        match notice {
+            Ok(Notice::Event(event)) => print_event(event.kind, engine, report),
+            Err(RecvTimeoutError::Timeout) => {}
+            Ok(Notice::Signal) if is_first_signal => {}
+            end => return end.unwrap_or(Notice::EngineStopped),
+        }
+    }
+}
+
+fn print_event(event: EventKind, engine: &Engine, report: &mut Report) {
+    let line = match event {
+        EventKind::DiskFailed { image, .. } => {
+            let failure = engine.failure(image);
+            failure.map(|error| report.failed_disk(image, error))
+        }
+        event => report.line(&event),
+    };
+    if let Some(line) = line {
+        print(&line);
     }
 }
 

@@ -1,6 +1,7 @@
 use std::fs;
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::sync::Arc;
 
 use fuser::{BackgroundSession, Config, MountOption, spawn_mount};
@@ -11,6 +12,7 @@ use crate::files::Files;
 
 pub struct Mount {
     session: BackgroundSession,
+    folder: PathBuf,
 }
 
 impl Mount {
@@ -44,7 +46,23 @@ impl Mount {
                 error
             }
         })?;
-        Ok(Self { session })
+        Ok(Self {
+            session,
+            folder: folder.to_path_buf(),
+        })
+    }
+
+    pub fn unmount_if_free(&self) -> io::Result<()> {
+        let mut command = Command::new("fusermount3");
+        let output = command.args(["-u", "--"]).arg(&self.folder).output()?;
+        let error = String::from_utf8_lossy(&output.stderr);
+        if output.status.success() {
+            Ok(())
+        } else if error.contains("busy") {
+            Err(io::ErrorKind::ResourceBusy.into())
+        } else {
+            Err(io::Error::other(error))
+        }
     }
 
     pub fn unmount(self) -> io::Result<()> {

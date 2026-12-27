@@ -1,6 +1,6 @@
 use std::env;
 use std::fs::{self, File};
-use std::io::{self, BufRead, BufReader, Read};
+use std::io::{self, BufRead, BufReader, Read, Write};
 use std::os::unix::fs::MetadataExt;
 use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
@@ -313,19 +313,82 @@ fn unmount_from_outside_ends_the_program() {
 }
 
 #[test]
-fn open_file_at_the_end_is_reported() {
+fn stop_waits_until_the_image_is_free() {
+    let folder = TestFolder::new("in-use");
+    let (address, content) = folder.image("disk.img", 3_000_000);
+    let mount = folder.images().join("mount");
+    let mut program = Program::start(&mut folder.command(&[&address]), mount);
+    program.wait_for("disk.img: 100% is here");
+    let file = File::open(folder.mounted("disk.img")).unwrap();
+
+    program.send("-INT");
+    program.wait_for("press Ctrl+C again to stop now");
+    thread::sleep(Duration::from_millis(1500));
+    let is_equal = fs::read(folder.mounted("disk.img")).unwrap() == content;
+    drop(file);
+    let mut rest = String::new();
+    program.lines.read_to_string(&mut rest).unwrap();
+
+    assert!(is_equal);
+    assert_eq!(rest, "");
+    assert_eq!(program.end(), (Some(0), String::new()));
+}
+
+#[test]
+fn second_signal_stops_while_the_image_is_in_use() {
     let folder = TestFolder::new("open");
     let (address, _) = folder.image("disk.img", 100);
     let mount = folder.images().join("mount");
     let mut program = Program::start(&mut folder.command(&[&address]), mount.clone());
-    program.wait_for("% is here");
+    program.wait_for("disk.img: 100% is here");
     let _file = File::open(folder.mounted("disk.img")).unwrap();
 
+    program.send("-INT");
+    program.wait_for("press Ctrl+C again to stop now");
     let (code, errors) = program.stop("-INT");
 
     assert_eq!(code, Some(1));
     let start = format!("samtis: {}: Device or resource busy", mount.display());
     assert!(errors.starts_with(&start), "{errors}");
+}
+
+#[test]
+fn second_signal_ends_a_program_that_hangs() {
+    let folder = TestFolder::new("hangs");
+    let (address, _) = folder.image("disk.img", 100);
+    let mount = folder.images().join("mount");
+    let (output, mut full) = io::pipe().unwrap();
+    full.write_all(&[b'x'; 65536]).unwrap();
+    let mut command = folder.command(&[&address]);
+    let child = command.stdout(full).spawn().unwrap();
+    let lines = BufReader::new(Box::new(output) as Box<dyn Read>);
+    let mut program = Program {
+        child,
+        lines,
+        mount,
+    };
+    while !folder.mounted("disk.img").exists() {
+        thread::sleep(Duration::from_millis(10));
+    }
+
+    program.send("-INT");
+    thread::sleep(Duration::from_millis(200));
+    program.send("-INT");
+
+    let error = "samtis: stopped before everything was saved\n";
+    assert_eq!(program.end(), (Some(1), error.to_string()));
+}
+
+#[test]
+fn stop_works_without_fusermount_in_the_path() {
+    let folder = TestFolder::new("no-path");
+    let (address, _) = folder.image("disk.img", 100);
+    let mount = folder.images().join("mount");
+    let mut command = folder.command(&[&address]);
+    let mut program = Program::start(command.env("PATH", "/nowhere"), mount);
+    program.wait_for("% is here");
+
+    assert_eq!(program.stop("-INT"), (Some(0), String::new()));
 }
 
 #[test]

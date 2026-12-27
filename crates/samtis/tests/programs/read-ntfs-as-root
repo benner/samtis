@@ -54,11 +54,16 @@ if sudo --user nobody cat "$image" >/dev/null 2>&1; then
 fi
 echo "another user: refused"
 
+kill -INT "$server"
+sleep 2
+sudo blockdev --flushbufs "$device"
+sudo cmp "$device" "$folder/disk.img"
+echo "stop: waits while the image is attached"
+
 sudo umount "$partition"
 sudo losetup --detach "$device"
 device=
 wait_until is_detached
-kill -INT "$server"
 wait "$server"
 server=
 echo "stopped cleanly"
