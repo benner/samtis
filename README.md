@@ -76,6 +76,26 @@ SAMTIS uses your own `ssh`, so its config, keys and jump hosts work as usual. It
 never asks for a password: `ssh anna@server` must work without one first, with a
 key or an agent.
 
+For a server that needs its own settings, write them to a file and leave your
+`~/.ssh/config` as it is:
+
+```text
+Host laptop
+    HostName 127.0.0.1
+    Port 42201
+    User anna
+    ProxyJump anna@jumpserver
+    HostKeyAlias laptop
+    UserKnownHostsFile /home/anna/case-7-known-hosts
+```
+
+```sh
+samtis serve --folder ~/case-7 --ssh-config ~/case-7-ssh sftp://laptop/F:/disk.img
+```
+
+`ssh` then reads only this file. Try it first with
+`ssh -F ~/case-7-ssh laptop`.
+
 ## Open the partitions inside
 
 This needs root, and root may not read the images by default. Add the line

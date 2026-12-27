@@ -1,7 +1,7 @@
 use std::error::Error;
 use std::fs;
 use std::io::{self, ErrorKind, Write};
-use std::path::Path;
+use std::path::{self, Path, PathBuf};
 use std::process::{self, Command};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
@@ -50,9 +50,12 @@ pub(crate) fn serve(
     mount: &Path,
     access: Access,
     on_line_loss: OnLineLoss,
+    ssh_config: Option<&Path>,
     addresses: &[String],
 ) -> Result<(), Box<dyn Error>> {
-    let sources = addresses.iter().map(|address| source(address));
+    let ssh_config = ssh_config.map(path::absolute).transpose()?;
+    let sources = addresses.iter();
+    let sources = sources.map(|address| source(address, ssh_config.clone()));
     let sources = sources.collect::<Result<Vec<_>, _>>()?;
     let (notices, received) = channel();
     let at_mount = |error| format!("{}: {error}", mount.display());
@@ -152,14 +155,14 @@ fn wait_for_the_end(received: &Receiver<Notice>, mounted: &Mount) -> Notice {
     }
 }
 
-fn source(address: &str) -> Result<NamedSource, String> {
+fn source(address: &str, ssh_config: Option<PathBuf>) -> Result<NamedSource, String> {
     if has_password(address) {
         return Err("a password in the address is not supported, use an ssh key".to_string());
     }
     if let Some(source) = Sftp::new(address) {
         return Ok(NamedSource {
             name: source.file_name().to_string(),
-            source: Box::new(source),
+            source: Box::new(source.with_config(ssh_config)),
         });
     }
     let path = address.strip_prefix("file://").map(Path::new);

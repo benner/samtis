@@ -317,6 +317,28 @@ fn last_words_of_ssh_are_printed_with_the_image_name() {
 }
 
 #[test]
+fn ssh_takes_its_settings_from_the_given_file() {
+    let folder = TestFolder::new("ssh-config");
+    let settings = "Host case\nProxyCommand touch used\n";
+    fs::write(folder.0.join("settings"), settings).unwrap();
+    let start = |file| {
+        let mut command = folder.command(&["--ssh-config", file, "sftp://case/disk.img"]);
+        let output = command.current_dir(&folder.0).output().unwrap();
+        String::from_utf8(output.stderr).unwrap()
+    };
+
+    let missing = start("missing");
+    let was_used = folder.0.join("used").exists();
+    let used = start("settings");
+
+    let path = folder.0.join("missing");
+    let expected = format!("open user config file {}", path.display());
+    assert!(missing.contains(&expected), "{missing}");
+    assert!(!was_used);
+    assert!(folder.0.join("used").exists(), "{used}");
+}
+
+#[test]
 fn unmount_from_outside_ends_the_program() {
     let folder = TestFolder::new("outside");
     let (address, _) = folder.image("disk.img", 100);

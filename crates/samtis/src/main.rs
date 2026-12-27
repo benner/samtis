@@ -16,6 +16,7 @@ fn main() -> ExitCode {
         mount,
         allow_root,
         on_line_loss,
+        ssh_config,
         addresses,
     } = Arguments::parse().command;
     let mount = mount.unwrap_or_else(|| folder.join("mount"));
@@ -24,7 +25,14 @@ fn main() -> ExitCode {
     } else {
         Access::Owner
     };
-    match serve::serve(&folder, &mount, access, on_line_loss.into(), &addresses) {
+    match serve::serve(
+        &folder,
+        &mount,
+        access,
+        on_line_loss.into(),
+        ssh_config.as_deref(),
+        &addresses,
+    ) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             let _ = writeln!(io::stderr(), "samtis: {error}");

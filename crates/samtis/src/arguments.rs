@@ -51,6 +51,12 @@ pub(crate) enum Command {
         )]
         on_line_loss: LineLossChoice,
         #[arg(
+            long,
+            value_name = "FILE",
+            help = "Settings for ssh, used instead of ~/.ssh/config and /etc/ssh/ssh_config"
+        )]
+        ssh_config: Option<PathBuf>,
+        #[arg(
             required = true,
             value_name = "ADDRESS",
             help = "sftp://[USER@]SERVER[:PORT]/PATH with %20 for a space, or file:///PATH with the path as it is"

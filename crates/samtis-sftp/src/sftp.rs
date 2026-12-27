@@ -1,5 +1,6 @@
 use std::io::{self, ErrorKind};
 use std::os::unix::process::CommandExt;
+use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{Receiver, channel};
 use std::sync::{Mutex, PoisonError};
@@ -35,6 +36,7 @@ pub struct Sftp {
     address: Address,
     name: String,
     pub(crate) program: Vec<String>,
+    config: Option<PathBuf>,
     opened: Mutex<Option<Connection>>,
     first_size: FirstSize,
 }
@@ -49,9 +51,14 @@ impl Sftp {
             address,
             name,
             program: vec!["ssh".to_string()],
+            config: None,
             opened: Mutex::default(),
             first_size: FirstSize::default(),
         })
+    }
+
+    pub fn with_config(self, config: Option<PathBuf>) -> Self {
+        Self { config, ..self }
     }
 
     pub fn file_name(&self) -> &str {
@@ -61,6 +68,9 @@ impl Sftp {
     pub(crate) fn command(&self) -> Command {
         let mut command = Command::new(&self.program[0]);
         command.args(&self.program[1..]);
+        if let Some(config) = &self.config {
+            command.arg("-F").arg(config);
+        }
         for option in OPTIONS {
             command.args(["-o", option]);
         }
