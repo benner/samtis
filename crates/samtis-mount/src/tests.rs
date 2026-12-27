@@ -176,6 +176,8 @@ fn nothing_can_be_changed() {
     let missing = File::open(folder.mounted().join("other"));
     assert_eq!(missing.unwrap_err().kind(), ErrorKind::NotFound);
     assert_eq!(fs::read(&path).unwrap(), [7; 100]);
+    mount.unmount_if_free().unwrap();
+    assert!(names(&folder.mounted()).is_empty());
     mount.unmount().unwrap();
 }
 
@@ -255,8 +257,12 @@ fn unmount_reports_a_file_that_is_still_open() {
     let mount = folder.mount(vec![folder.local("disk.img", b"data")]);
     let file = File::open(folder.mounted().join("disk.img")).unwrap();
 
+    let waits = mount.unmount_if_free().unwrap_err();
+    let is_here = names(&folder.mounted()) == ["disk.img"];
     let error = mount.unmount().unwrap_err();
 
+    assert_eq!(waits.kind(), ErrorKind::ResourceBusy);
+    assert!(is_here);
     assert_eq!(error.kind(), ErrorKind::ResourceBusy);
     assert!(names(&folder.mounted()).is_empty());
     assert_eq!(file.read_at(&mut [0; 9], 0).unwrap(), 4);
@@ -276,6 +282,8 @@ fn unmount_from_outside_is_reported() {
 
     assert!(unmounted.success());
     end.recv_timeout(Duration::from_secs(10)).unwrap();
+    let error = mount.unmount_if_free().unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::Other);
     mount.unmount().unwrap();
 }
 
