@@ -170,6 +170,7 @@ impl EventLoop {
                 let state = &mut self.images[image.0];
                 state.close_line();
                 let _ = state.failure.set(error.to_string());
+                self.reason = Some(error.to_string());
                 Some(Input::DiskFailed(image))
             }
             Message::Stop => Some(Input::Stop),

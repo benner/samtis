@@ -42,6 +42,9 @@ impl Report {
     }
 
     pub(crate) fn line(&mut self, event: &EventKind, reason: Option<String>) -> Option<String> {
+        if let EventKind::DiskFailed { image, .. } = event {
+            return Some(self.failed_disk(*image, &reason.unwrap_or_default()));
+        }
         let because = reason.map_or_else(String::new, |reason| format!(": {reason}"));
         let (image, text) = match event {
             EventKind::BlockWritten(block) => {
@@ -147,6 +150,7 @@ mod tests {
                 lost_for: Duration::from_secs(7),
                 attempts: 2,
             },
+            EventKind::DiskFailed { image, blocks: 1 },
             EventKind::BackgroundHeld,
         ];
 
@@ -161,6 +165,7 @@ mod tests {
             "disk.img: the line is lost",
             "disk.img: no connection, next try in 4 s: it broke",
             "disk.img: connected again after 7 s",
+            "disk.img: cannot save data: it broke; only saved data can be read until a restart",
         ];
         assert_eq!(lines, expected);
     }
