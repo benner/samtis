@@ -479,6 +479,28 @@ fn local_file_with_another_size_is_refused_at_a_reconnect() {
     assert_eq!(error.to_string(), expected);
 }
 
+#[test]
+fn dropped_local_line_does_not_read_the_rest() {
+    let folder = TestFolder::new("dropped-line");
+    let path = folder.write("disk", b"x");
+    let source = LocalFile::new(&path).unwrap();
+    let (messages, answers) = channel();
+    let mut line = source
+        .connect(Answers {
+            image: IMAGE,
+            line: 0,
+            messages,
+        })
+        .unwrap();
+
+    for _ in 0..200_000 {
+        line.request(0);
+    }
+    drop(line);
+
+    assert!(answers.iter().count() < 200_000);
+}
+
 fn download_some_blocks(folder: &TestFolder, source: NamedSource) {
     let (engine, events) = folder.start(vec![source]);
     engine.read(IMAGE, 5 * BLOCK_SIZE, 2 * BLOCK_SIZE).unwrap();
