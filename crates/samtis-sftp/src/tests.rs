@@ -509,6 +509,23 @@ fn one_ssh_process_is_enough_and_ends_with_the_engine() {
 }
 
 #[test]
+fn file_with_another_size_is_refused_at_a_reconnect() {
+    let server = SshServer::start("other-size");
+    let path = server.folder.0.join("disk.img");
+    fs::write(&path, content(3 * BLOCK_SIZE)).unwrap();
+    let source = server.source("disk.img");
+    assert_eq!(source.size().unwrap(), 3 * BLOCK_SIZE);
+
+    fs::write(&path, content(100)).unwrap();
+    let error = source.size().unwrap_err();
+    fs::write(&path, content(3 * BLOCK_SIZE)).unwrap();
+
+    let expected = "it has 100 bytes now, but had 196608 bytes at the start";
+    assert_eq!(error.to_string(), expected);
+    assert_eq!(source.size().unwrap(), 3 * BLOCK_SIZE);
+}
+
+#[test]
 fn missing_file_and_missing_program_are_explained() {
     let server = SshServer::start("missing");
     let mut source = server.source("nothing.img");

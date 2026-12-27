@@ -410,6 +410,25 @@ fn local_file_that_became_shorter_gives_an_error_and_no_zeros() {
     assert!(engine.read(IMAGE, 0, 1).is_ok());
 }
 
+#[test]
+fn local_file_with_another_size_is_refused_at_a_reconnect() {
+    let folder = TestFolder::new("other-size");
+    let source = LocalFile::new(&folder.write("disk", &[1; 5])).unwrap();
+    assert_eq!(source.size().unwrap(), 5);
+    let (messages, _waiting) = channel();
+    let answers = Answers {
+        image: IMAGE,
+        line: 0,
+        messages,
+    };
+
+    folder.write("disk", &[1; 6]);
+    let error = source.connect(answers).err().unwrap();
+
+    let expected = "it has 6 bytes now, but had 5 bytes at the start";
+    assert_eq!(error.to_string(), expected);
+}
+
 fn download_some_blocks(folder: &TestFolder, source: NamedSource) {
     let (engine, events) = folder.start(vec![source]);
     engine.read(IMAGE, 5 * BLOCK_SIZE, 2 * BLOCK_SIZE).unwrap();
