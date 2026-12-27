@@ -30,7 +30,8 @@ impl Address {
             port => Some(port.parse().ok()?),
         };
         let is_name = |name: &str| !name.is_empty() && !name.starts_with('-');
-        let is_valid = is_name(host) && user.as_deref().is_none_or(is_name);
+        let is_user = |user: &str| is_name(user) && !user.contains(':');
+        let is_valid = is_name(host) && user.as_deref().is_none_or(is_user);
         is_valid.then_some(Self {
             user,
             host: host.to_string(),
@@ -43,6 +44,15 @@ impl Address {
         let name = self.path.rsplit('/').next()?;
         (!matches!(name, "" | "." | "..")).then_some(name)
     }
+}
+
+pub fn has_password(address: &str) -> bool {
+    let server = address
+        .strip_prefix("sftp://")
+        .and_then(|rest| rest.split('/').next());
+    let user = server.and_then(|server| server.rsplit_once('@'));
+    user.and_then(|(user, _)| decode(user))
+        .is_some_and(|user| user.contains(':'))
 }
 
 fn decode(text: &str) -> Option<String> {
