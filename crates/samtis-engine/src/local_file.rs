@@ -2,6 +2,7 @@ use std::fs::{self, File};
 use std::io::{self, ErrorKind, Seek, SeekFrom};
 use std::os::unix::fs::{FileExt, FileTypeExt};
 use std::path::{Path, absolute};
+use std::sync::Arc;
 use std::sync::mpsc::{Sender, channel};
 use std::thread;
 
@@ -45,17 +46,23 @@ impl Source for LocalFile {
         let file = File::open(&self.path)?;
         let size = self.size()?;
         let (requests, waiting) = channel();
+        let line = Arc::new(());
+        let is_wanted = Arc::downgrade(&line);
         thread::spawn(move || {
-            for number in waiting {
+            for number in waiting.iter().take_while(|_| is_wanted.strong_count() > 0) {
                 answers.answer(number, read_block(&file, size, number));
             }
         });
-        Ok(Box::new(LocalLine { requests }))
+        Ok(Box::new(LocalLine {
+            requests,
+            _line: line,
+        }))
     }
 }
 
 struct LocalLine {
     requests: Sender<u64>,
+    _line: Arc<()>,
 }
 
 impl Line for LocalLine {
