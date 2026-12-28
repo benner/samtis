@@ -1,5 +1,7 @@
 # SAMTIS
 
+![SAMTIS logo](assets/logo.svg)
+
 SAMTIS (Sparse Access Mount Through Incremental Streaming) shows a remote disk
 image as a complete local file right away. You can open it with any tool while
 it is still downloading. When a tool reads a part that is not here yet, that
