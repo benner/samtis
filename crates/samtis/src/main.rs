@@ -4,6 +4,7 @@ mod progress;
 mod report;
 mod serve;
 mod source;
+mod verify;
 
 use std::error::Error;
 use std::io::{self, Write};
@@ -55,5 +56,10 @@ fn run(command: Command) -> Result<(), Box<dyn Error>> {
             ssh_config,
             address,
         } => import::import(&folder, &from, ssh_config.as_deref(), &address),
+        Command::Verify {
+            folder,
+            expect,
+            names,
+        } => verify::verify(&folder, &names, expect.as_deref()),
     }
 }

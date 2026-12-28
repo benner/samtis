@@ -14,3 +14,7 @@ samtis-core = { path = "../samtis-core" }
 samtis-engine = { path = "../samtis-engine" }
 samtis-mount = { path = "../samtis-mount" }
 samtis-sftp = { path = "../samtis-sftp" }
+sha2 = "0.11.3"
+sha1 = "0.11.0"
+md-5 = "0.11.0"
+samtis-store = { path = "../samtis-store" }
