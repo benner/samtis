@@ -30,11 +30,11 @@ pub(crate) fn import(
     let Imported {
         blocks_here,
         blocks_in_image,
-        empty_blocks,
+        doubtful_blocks,
     } = imported;
-    if empty_blocks > 0 {
+    if doubtful_blocks > 0 {
         print(format!(
-            "{empty_blocks} blocks have only zeros and are downloaded again"
+            "{doubtful_blocks} blocks have gaps or many zeros and are downloaded again"
         ));
     }
     let percent = (blocks_here * 100)

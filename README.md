@@ -114,8 +114,11 @@ the disk.
 
 Before the import, up to 16 blocks from the whole copy are compared with the
 server. This shows that it is the same image, not that every byte is right.
-Blocks with only zeros are not taken over, because they can be holes that
-another program left. They are downloaded again.
+
+Zeros in a copy can be a gap that another program left. So a block of 64 KiB is
+not taken over when it begins or ends with a zero byte, or has an empty
+512-byte sector inside. Such blocks are downloaded again. For a disk image with
+much empty space that can be a large part.
 
 ## Open the partitions inside
 

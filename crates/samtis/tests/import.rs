@@ -63,7 +63,7 @@ impl Drop for TestFolder {
 }
 
 fn content() -> Vec<u8> {
-    let byte = |position| (position / 7 % 251) as u8;
+    let byte = |position| (position / 7 % 251 + 1) as u8;
     (0..SIZE).map(byte).collect()
 }
 
@@ -112,12 +112,12 @@ fn whole_copy_includes_the_short_last_block() {
 fn holes_of_the_copy_are_not_taken_over() {
     let folder = TestFolder::new("holes");
     let mut copy = content();
-    copy[4 * BLOCK_SIZE..].fill(0);
+    copy[4 * BLOCK_SIZE + 1000..].fill(0);
 
     let lines = folder.lines(&folder.copy(&copy));
 
     let expected = [
-        "disk.img: 7 blocks have only zeros and are downloaded again",
+        "disk.img: 7 blocks have gaps or many zeros and are downloaded again",
         "disk.img: 36% is here, get the rest with samtis serve",
     ];
     assert_eq!(lines[lines.len() - 2..], expected);
@@ -159,7 +159,8 @@ fn wrong_copies_are_refused_and_the_right_one_works_afterwards() {
     let expected =
         format!("samtis: {copy}: its data differs from {address}, nothing was imported\n");
     assert_eq!(other, expected);
-    let expected = format!("samtis: {copy}: all 3 blocks that were looked at have only zeros\n");
+    let expected =
+        format!("samtis: {copy}: all 3 blocks that were looked at have gaps or many zeros\n");
     assert_eq!(empty, expected);
     folder.lines(&folder.copy(&content()));
 }
