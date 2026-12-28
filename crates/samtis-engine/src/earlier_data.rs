@@ -48,7 +48,10 @@ pub(crate) fn is_from(
     }
     let mut is_compared = false;
     for _ in numbers {
-        let (block, bytes) = next_answer(&received, ANSWER_TIME_LIMIT)?;
+        let (block, bytes) = match next_answer(&received, ANSWER_TIME_LIMIT) {
+            Err(_) if is_compared => break,
+            answer => answer?,
+        };
         let sample = &samples[&block.number];
         if let Some(bytes) = bytes.ok().filter(|bytes| bytes.len() == sample.len()) {
             if bytes != *sample {
