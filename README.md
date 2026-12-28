@@ -31,7 +31,7 @@ not after the whole copy is done.
 ## Install
 
 ```sh
-git clone git@github.com:benner/samtis.git
+git clone https://github.com/benner/samtis.git
 cd samtis
 cargo build --release
 ```
