@@ -47,12 +47,18 @@ impl Address {
 }
 
 pub fn has_password(address: &str) -> bool {
-    let server = address
-        .strip_prefix("sftp://")
-        .and_then(|rest| rest.split('/').next());
-    let user = server.and_then(|server| server.rsplit_once('@'));
-    user.and_then(|(user, _)| decode(user))
-        .is_some_and(|user| user.contains(':'))
+    let Some(rest) = address.strip_prefix("sftp://") else {
+        return false;
+    };
+    let server = rest.split_once('/').map_or(rest, |(server, _)| server);
+    let hides_a_colon = |text: &str| text.to_ascii_lowercase().contains("%3a");
+    match server.rsplit_once('@') {
+        Some((user, _)) => user.contains(':') || hides_a_colon(user),
+        None => {
+            let has_wrong_port = server.contains(':') && Address::parse(address).is_none();
+            rest.contains('@') && (has_wrong_port || hides_a_colon(server))
+        }
+    }
 }
 
 fn decode(text: &str) -> Option<String> {

@@ -125,7 +125,14 @@ fn password_in_an_address_is_noticed() {
     for (address, expected) in [
         ("sftp://me:secret@server/disk.img", true),
         ("sftp://me%3Asecret@server/disk.img", true),
+        ("sftp://me%3asecret@server/disk.img", true),
+        ("sftp://me:sec/ret@server/disk.img", true),
+        ("sftp://me%3Asec/ret@server/disk.img", true),
+        ("sftp://me:%zz@server/disk.img", true),
         ("sftp://me@server:22/disk.img", false),
+        ("sftp://server:22/a@b/disk.img", false),
+        ("sftp://server:port/disk.img", false),
+        ("sftp://server", false),
         ("sftp://server/a:b@c/disk.img", false),
         ("file:///a:b@c/disk.img", false),
     ] {
