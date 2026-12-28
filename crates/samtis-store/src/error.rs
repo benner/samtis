@@ -11,6 +11,8 @@ pub enum OpenError {
     },
     InvalidName(String),
     NameTaken(String),
+    NoData(String),
+    NotAMap(PathBuf),
     SourceTooLong(String),
     DataWithoutMap(PathBuf),
     DataMissing(PathBuf),
@@ -48,6 +50,8 @@ impl Display for OpenError {
             }
             Self::InvalidName(name) => write!(formatter, "{name:?} is not a file name"),
             Self::NameTaken(name) => write!(formatter, "two images are called {name:?}"),
+            Self::NoData(name) => write!(formatter, "the folder has no data of {name:?}"),
+            Self::NotAMap(path) => write!(formatter, "{path:?} is not a map of samtis"),
             Self::SourceTooLong(source) => write!(formatter, "the address {source:?} is too long"),
             Self::DataWithoutMap(path) => write!(
                 formatter,

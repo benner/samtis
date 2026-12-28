@@ -49,6 +49,17 @@ impl BlockMap {
         })
     }
 
+    pub(crate) fn image_of(path: &Path) -> Result<(String, u64), OpenError> {
+        let content = fs::read(path).map_err(OpenError::at(path))?;
+        let header = String::from_utf8_lossy(content.get(..PAGE_SIZE).unwrap_or_default());
+        let value = |name| header.lines().find_map(|line| line.strip_prefix(name));
+        let size = value("image size ").and_then(|size| size.parse().ok());
+        let source = value("source ").map(str::to_string);
+        source
+            .zip(size)
+            .ok_or_else(|| OpenError::NotAMap(path.to_path_buf()))
+    }
+
     pub(crate) fn open(path: &Path, source: &str, size: u64) -> Result<Self, OpenError> {
         let file = OpenOptions::new().read(true).write(true).open(path);
         let file = file.map_err(OpenError::at(path))?;

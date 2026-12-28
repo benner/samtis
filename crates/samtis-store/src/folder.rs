@@ -1,6 +1,6 @@
 use std::collections::BTreeSet;
 use std::ffi::OsStr;
-use std::fs::{DirBuilder, File, OpenOptions};
+use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
@@ -11,6 +11,11 @@ pub struct ImageFiles {
     pub map: BlockMap,
 }
 
+pub struct SavedImage {
+    pub size: u64,
+    pub files: ImageFiles,
+}
+
 pub struct Folder {
     path: PathBuf,
     opened: File,
@@ -19,6 +24,12 @@ pub struct Folder {
 }
 
 impl Folder {
+    pub fn open_existing(folder: &Path) -> Result<Self, OpenError> {
+        let path = folder.join("data");
+        fs::metadata(&path).map_err(OpenError::at(&path))?;
+        Self::open(folder)
+    }
+
     pub fn open(folder: &Path) -> Result<Self, OpenError> {
         let path = folder.join("data");
         let mut builder = DirBuilder::new();
@@ -42,15 +53,24 @@ impl Folder {
         })
     }
 
+    pub fn open_saved_image(&mut self, name: &str) -> Result<SavedImage, OpenError> {
+        check_name(name)?;
+        let map_path = self.path.join(format!("{name}.map"));
+        if !map_path.try_exists().map_err(OpenError::at(&map_path))? {
+            return Err(OpenError::NoData(name.to_string()));
+        }
+        let (source, size) = BlockMap::image_of(&map_path)?;
+        let files = self.open_image(name, &source, size)?;
+        Ok(SavedImage { size, files })
+    }
+
     pub fn open_image(
         &mut self,
         name: &str,
         source: &str,
         size: u64,
     ) -> Result<ImageFiles, OpenError> {
-        if Path::new(name).file_name() != Some(OsStr::new(name)) {
-            return Err(OpenError::InvalidName(name.to_string()));
-        }
+        check_name(name)?;
         if self.names.contains(name) {
             return Err(OpenError::NameTaken(name.to_string()));
         }
@@ -70,5 +90,13 @@ impl Folder {
         };
         self.names.insert(name.to_string());
         Ok(files)
+    }
+}
+
+fn check_name(name: &str) -> Result<(), OpenError> {
+    if Path::new(name).file_name() == Some(OsStr::new(name)) {
+        Ok(())
+    } else {
+        Err(OpenError::InvalidName(name.to_string()))
     }
 }

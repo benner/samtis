@@ -1,5 +1,6 @@
 mod arguments;
 mod import;
+mod progress;
 mod report;
 mod serve;
 mod source;
