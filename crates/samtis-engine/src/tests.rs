@@ -119,6 +119,7 @@ enum Behavior {
     ArrivesSlowly,
     Silent,
     LosesTheLine,
+    WorksOnceAndThenLosesTheLine,
     AnswersTooLittle,
     Fails,
     FailsOnce,
@@ -220,6 +221,10 @@ impl Line for TestLine {
                 shared.behavior = Behavior::Works;
                 self.answers.line_lost();
                 self.answers.line_lost();
+            }
+            Behavior::WorksOnceAndThenLosesTheLine => {
+                shared.behavior = Behavior::LosesTheLine;
+                self.answers.answer(block, Ok(bytes.to_vec()));
             }
             Behavior::AnswersTooLittle => self.answers.answer(block, Ok(bytes[1..].to_vec())),
             Behavior::Fails => self
@@ -590,6 +595,8 @@ fn restart_compares_what_the_source_can_deliver() {
         folder.error(source.named()),
         "test://source: the connection was lost while comparing the saved blocks"
     );
+    source.set(Behavior::WorksOnceAndThenLosesTheLine);
+    drop(folder.start(source.named()));
     source.set(Behavior::FailsOnce);
     let (engine, _events) = folder.start(source.named());
 
