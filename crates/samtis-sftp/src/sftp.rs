@@ -68,6 +68,8 @@ impl Sftp {
     pub(crate) fn command(&self) -> Command {
         let mut command = Command::new(&self.program[0]);
         command.args(&self.program[1..]);
+        command.env("SSH_ASKPASS", "false");
+        command.env("SSH_ASKPASS_REQUIRE", "force");
         if let Some(config) = &self.config {
             command.arg("-F").arg(config);
         }

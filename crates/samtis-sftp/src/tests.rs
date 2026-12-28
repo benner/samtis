@@ -1,3 +1,4 @@
+use std::ffi::OsStr;
 use std::fs;
 use std::io::{self, Cursor, ErrorKind, Write};
 use std::net::{TcpListener, TcpStream};
@@ -158,6 +159,10 @@ fn ssh_gets_only_what_the_address_says() {
         let options = arguments.iter().filter(|text| **text == "-o").count();
         assert!(arguments.contains(&"BatchMode=yes"));
         assert_eq!(arguments[2 * options..], expected);
+        let settings: Vec<_> = command.get_envs().collect();
+        let never_ask = [("SSH_ASKPASS", "false"), ("SSH_ASKPASS_REQUIRE", "force")];
+        let never_ask = never_ask.map(|(name, value)| (OsStr::new(name), Some(OsStr::new(value))));
+        assert_eq!(settings, never_ask);
     }
 }
 
