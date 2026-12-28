@@ -11,6 +11,8 @@ use samtis_store::{Folder, ImageFiles, OpenError};
 use crate::earlier_data::{BLOCKS_LOOKED_AT, is_from, spread};
 use crate::source::NamedSource;
 
+const SECTOR_SIZE: usize = 512;
+
 #[derive(Debug)]
 pub enum ImportError {
     Copy { path: PathBuf, problem: String },
@@ -49,7 +51,7 @@ impl Error for ImportError {}
 pub struct Imported {
     pub blocks_here: u64,
     pub blocks_in_image: u64,
-    pub empty_blocks: u64,
+    pub doubtful_blocks: u64,
 }
 
 pub fn import(
@@ -89,25 +91,24 @@ pub fn import(
     };
     let numbers: Vec<u64> = (0..count).collect();
     let read = |start, bytes: &mut [u8]| file.read_exact_at(bytes, start);
-    let block_with_data = |number: u64| {
+    let complete_block = |number: u64| {
         let start = number * BLOCK_SIZE;
         let mut bytes = vec![0; BLOCK_SIZE.min(size - start) as usize];
         read(start, &mut bytes).map_err(unreadable)?;
-        let has_data = bytes.iter().any(|&byte| byte != 0);
-        Ok(has_data.then_some(bytes))
+        Ok(is_complete(&bytes).then_some(bytes))
     };
     let samples = spread(&numbers, BLOCKS_LOOKED_AT);
     let looked_at = samples.len();
-    let mut with_data = Vec::new();
+    let mut complete = Vec::new();
     for number in samples {
-        with_data.extend(block_with_data(number)?.map(|_| number));
+        complete.extend(complete_block(number)?.map(|_| number));
     }
-    if with_data.is_empty() && looked_at > 0 {
-        let problem = format!("all {looked_at} blocks that were looked at have only zeros");
+    if complete.is_empty() && looked_at > 0 {
+        let problem = format!("all {looked_at} blocks that were looked at have gaps or many zeros");
         return Err(bad_copy(problem));
     }
     let problem = "the copy cannot be read";
-    if !is_from(&*source, size, &with_data, &read, problem).map_err(at_source)? {
+    if !is_from(&*source, size, &complete, &read, problem).map_err(at_source)? {
         let path = copy.to_path_buf();
         return Err(ImportError::Differs { path, address });
     }
@@ -122,7 +123,7 @@ pub fn import(
     };
     let mut here = Vec::new();
     for number in numbers {
-        if let Some(bytes) = block_with_data(number)? {
+        if let Some(bytes) = complete_block(number)? {
             data.write_block(number, &bytes).map_err(not_saved)?;
             here.push(number);
         }
@@ -134,6 +135,34 @@ pub fn import(
     Ok(Imported {
         blocks_here,
         blocks_in_image,
-        empty_blocks: count - blocks_here,
+        doubtful_blocks: count - blocks_here,
     })
+}
+
+fn is_complete(block: &[u8]) -> bool {
+    let has_data = |sector: &[u8]| sector.iter().any(|&byte| byte != 0);
+    let ends = [block.first(), block.last()];
+    ends.iter().all(|&byte| byte != Some(&0)) && block.chunks(SECTOR_SIZE).all(has_data)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::ops::Range;
+
+    use super::*;
+
+    #[test]
+    fn block_with_a_possible_gap_is_not_complete() {
+        let with_zeros = |zeros: Range<usize>| {
+            let mut block = vec![1; 4 * SECTOR_SIZE];
+            block[zeros].fill(0);
+            is_complete(&block)
+        };
+
+        assert!(with_zeros(0..0));
+        assert!(with_zeros(1..SECTOR_SIZE));
+        assert!(!with_zeros(0..1));
+        assert!(!with_zeros(4 * SECTOR_SIZE - 1..4 * SECTOR_SIZE));
+        assert!(!with_zeros(SECTOR_SIZE..2 * SECTOR_SIZE));
+    }
 }
