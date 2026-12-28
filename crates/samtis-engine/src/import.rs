@@ -89,6 +89,10 @@ pub fn import(
     } else {
         length / BLOCK_SIZE
     };
+    if count == 0 && size > 0 {
+        let problem = format!("it is shorter than one block of {BLOCK_SIZE} bytes");
+        return Err(bad_copy(problem));
+    }
     let numbers: Vec<u64> = (0..count).collect();
     let read = |start, bytes: &mut [u8]| file.read_exact_at(bytes, start);
     let complete_block = |number: u64| {

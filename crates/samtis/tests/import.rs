@@ -143,11 +143,13 @@ fn wrong_copies_are_refused_and_the_right_one_works_afterwards() {
     let mut longer = content();
     longer.push(1);
     let empty = vec![0; 3 * BLOCK_SIZE];
+    let shorter = &content()[..BLOCK_SIZE - 1];
 
     let missing = folder.error(&folder.0.join("missing"));
     let not_a_file = folder.error(&folder.0);
     let longer = folder.error(&folder.copy(&longer));
     let other = folder.error(&folder.copy(&other));
+    let shorter = folder.error(&folder.copy(shorter));
     let empty = folder.error(&folder.copy(&empty));
 
     let copy = folder.0.join("copy");
@@ -162,6 +164,8 @@ fn wrong_copies_are_refused_and_the_right_one_works_afterwards() {
     let expected =
         format!("samtis: {copy}: all 3 blocks that were looked at have gaps or many zeros\n");
     assert_eq!(empty, expected);
+    let expected = format!("samtis: {copy}: it is shorter than one block of 65536 bytes\n");
+    assert_eq!(shorter, expected);
     folder.lines(&folder.copy(&content()));
 }
 
