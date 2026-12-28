@@ -44,11 +44,14 @@ pub(crate) fn is_from(
         line.request(number);
     }
     let mut is_compared = false;
-    for _ in numbers {
-        let Ok(Message::Answer { block, bytes, .. }) = received.recv_timeout(ANSWER_TIME_LIMIT)
-        else {
-            return Err(ErrorKind::ConnectionAborted.into());
+    let mut missing = numbers.len();
+    while missing > 0 {
+        let (block, bytes) = match received.recv_timeout(ANSWER_TIME_LIMIT) {
+            Ok(Message::Answer { block, bytes, .. }) => (block, bytes),
+            Ok(Message::LineAlive { .. }) => continue,
+            _ => return Err(ErrorKind::ConnectionAborted.into()),
         };
+        missing -= 1;
         let sample = &samples[&block.number];
         if let Some(bytes) = bytes.ok().filter(|bytes| bytes.len() == sample.len()) {
             if bytes != *sample {

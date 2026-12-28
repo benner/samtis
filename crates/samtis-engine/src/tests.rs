@@ -114,6 +114,7 @@ fn wait_until_saved(events: &Receiver<Event>, blocks: usize) {
 #[derive(Clone, Copy, Debug)]
 enum Behavior {
     Works,
+    ArrivesSlowly,
     Silent,
     LosesTheLine,
     AnswersTooLittle,
@@ -208,6 +209,10 @@ impl Line for TestLine {
         let bytes = self.source.block(block);
         match shared.behavior {
             Behavior::Works => self.answers.answer(block, Ok(bytes.to_vec())),
+            Behavior::ArrivesSlowly => {
+                self.answers.line_alive();
+                self.answers.answer(block, Ok(bytes.to_vec()));
+            }
             Behavior::Silent => {}
             Behavior::LosesTheLine => {
                 shared.behavior = Behavior::Works;
@@ -587,6 +592,23 @@ fn restart_compares_what_the_source_can_deliver() {
     let (engine, _events) = folder.start(source.named());
 
     assert!(engine.read(IMAGE, 5 * BLOCK_SIZE, BLOCK_SIZE).unwrap() == source.block(5));
+}
+
+#[test]
+fn restart_works_over_a_slow_line() {
+    let folder = TestFolder::new("compare-slow");
+    let source = TestSource::new(20, Behavior::ArrivesSlowly);
+    download_some_blocks(&folder, source.named().remove(0));
+
+    let mut other = source.clone();
+    let mut bytes = source.bytes.to_vec();
+    bytes[6 * BLOCK_SIZE as usize] ^= 1;
+    other.bytes = Arc::new(bytes);
+    let error = folder.error(other.named());
+    let (engine, _events) = folder.start(source.named());
+
+    assert!(error.contains("its data differs"), "{error}");
+    assert_eq!(engine.images().next().unwrap().blocks_at_start, 2);
 }
 
 #[test]
