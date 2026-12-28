@@ -311,7 +311,7 @@ fn last_words_of_ssh_are_printed_with_the_image_name() {
 
     let output = output.unwrap();
     let expected = "disk.img: Permission denied (publickey).\n\
-                    samtis: sftp://server/disk.img: ssh ended without a connection\n";
+                    samtis: sftp://server/disk.img: ssh ended while connecting\n";
     assert_eq!(String::from_utf8(output.stderr).unwrap(), expected);
     assert_eq!(output.status.code(), Some(1));
 }
