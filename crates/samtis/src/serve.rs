@@ -1,7 +1,7 @@
 use std::error::Error;
 use std::fs;
 use std::io::{self, ErrorKind, Write};
-use std::path::{self, Path, PathBuf};
+use std::path::{self, Path};
 use std::process::{self, Command};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
@@ -9,13 +9,13 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use samtis_core::Event;
-use samtis_engine::{Engine, LocalFile, NamedSource, OnLineLoss};
+use samtis_engine::{Engine, OnLineLoss};
 use samtis_mount::{Access, Mount};
-use samtis_sftp::{Sftp, has_password};
 use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
 use signal_hook::iterator::Signals;
 
 use crate::report::Report;
+use crate::source::source;
 
 const PAUSE_BETWEEN_UNMOUNTS: Duration = Duration::from_secs(1);
 const FORCED_STOP_TIME_LIMIT: Duration = Duration::from_secs(10);
@@ -153,29 +153,6 @@ fn wait_for_the_end(received: &Receiver<Notice>, mounted: &Mount) -> Notice {
             end => return end.unwrap_or(Notice::EngineStopped),
         }
     }
-}
-
-fn source(address: &str, ssh_config: Option<PathBuf>) -> Result<NamedSource, String> {
-    if has_password(address) {
-        return Err("a password in the address is not supported, use an ssh key".to_string());
-    }
-    if let Some(source) = Sftp::new(address) {
-        return Ok(NamedSource {
-            name: source.file_name().to_string(),
-            source: Box::new(source.with_config(ssh_config)),
-        });
-    }
-    let path = address.strip_prefix("file://").map(Path::new);
-    let Some((path, name)) = path.and_then(|path| Some((path, path.file_name()?.to_str()?))) else {
-        return Err(format!(
-            "{address}: not an address like sftp://server/path/disk.img or file:///path/disk.img"
-        ));
-    };
-    let source = LocalFile::new(path).map_err(|error| format!("{address}: {error}"))?;
-    Ok(NamedSource {
-        name: name.to_string(),
-        source: Box::new(source),
-    })
 }
 
 fn prepare_mount_folder(mount: &Path) -> io::Result<()> {

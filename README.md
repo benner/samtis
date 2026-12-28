@@ -96,6 +96,25 @@ samtis serve --folder ~/case-7 --ssh-config ~/case-7-ssh sftp://laptop/F:/disk.i
 `ssh` then reads only this file. Try it first with
 `ssh -F ~/case-7-ssh laptop`.
 
+### Use a copy you already have
+
+You started a copy with another program and it stopped at 60%? Take it over, so
+that only the rest is downloaded:
+
+```sh
+samtis import --folder ~/case-7 --from ~/old/disk_C.img \
+    sftp://anna@server/evidence/disk_C.img
+```
+
+Then start `samtis serve` with the same folder and address. The copy must be the
+front part of the image, or all of it. It is not changed, so both need space on
+the disk.
+
+Before the import, up to 16 blocks from the whole copy are compared with the
+server. This shows that it is the same image, not that every byte is right.
+Blocks with only zeros are not taken over, because they can be holes that
+another program left. They are downloaded again.
+
 ## Open the partitions inside
 
 This needs root, and root may not read the images by default. Add the line
