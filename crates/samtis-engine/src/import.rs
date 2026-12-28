@@ -111,8 +111,7 @@ pub fn import(
         let problem = format!("all {looked_at} blocks that were looked at have gaps or many zeros");
         return Err(bad_copy(problem));
     }
-    let problem = "the copy cannot be read";
-    if !is_from(&*source, size, &complete, &read, problem).map_err(at_source)? {
+    if !is_from(&*source, size, &complete, &read, "the copy").map_err(at_source)? {
         let path = copy.to_path_buf();
         return Err(ImportError::Differs { path, address });
     }

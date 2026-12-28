@@ -16,7 +16,7 @@ pub(crate) fn is_from(
     size: u64,
     saved: &[u64],
     read: &dyn Fn(u64, &mut [u8]) -> io::Result<()>,
-    unreadable: &str,
+    compared: &str,
 ) -> io::Result<bool> {
     if saved.is_empty() {
         return Ok(true);
@@ -25,7 +25,8 @@ pub(crate) fn is_from(
     for number in spread(saved, BLOCKS_LOOKED_AT) {
         let start = number * BLOCK_SIZE;
         let mut bytes = vec![0; BLOCK_SIZE.min(size - start) as usize];
-        read(start, &mut bytes).map_err(|error| explained(unreadable, &error))?;
+        read(start, &mut bytes)
+            .map_err(|error| explained(&format!("{compared} cannot be read"), &error))?;
         samples.insert(number, bytes);
     }
     let (empty, with_data): (Vec<u64>, Vec<u64>) = samples
@@ -42,13 +43,13 @@ pub(crate) fn is_from(
         messages,
     });
     let mut line = connected
-        .map_err(|error| explained("no second connection to compare the saved blocks", &error))?;
+        .map_err(|error| explained(&format!("no connection to compare {compared}"), &error))?;
     for &number in &numbers {
         line.request(number);
     }
     let mut is_compared = false;
     for _ in numbers {
-        let (block, bytes) = match next_answer(&received, ANSWER_TIME_LIMIT) {
+        let (block, bytes) = match next_answer(&received, ANSWER_TIME_LIMIT, compared) {
             Err(_) if is_compared => break,
             answer => answer?,
         };
@@ -64,7 +65,7 @@ pub(crate) fn is_from(
         Ok(true)
     } else {
         Err(io::Error::other(
-            "none of the saved blocks can be read again, so nobody knows if this is the same disk",
+            "none of the compared blocks can be read there, so nobody knows if this is the same disk",
         ))
     }
 }
@@ -76,6 +77,7 @@ fn explained(problem: &str, error: &io::Error) -> io::Error {
 fn next_answer(
     received: &Receiver<Message>,
     time_limit: Duration,
+    compared: &str,
 ) -> io::Result<(Block, io::Result<Vec<u8>>)> {
     loop {
         let (kind, problem) = match received.recv_timeout(time_limit) {
@@ -84,7 +86,7 @@ fn next_answer(
             Ok(_) => (ErrorKind::ConnectionAborted, "the connection was lost"),
             Err(_) => (ErrorKind::TimedOut, "the source does not answer"),
         };
-        let problem = format!("{problem} while comparing the saved blocks");
+        let problem = format!("{problem} while comparing {compared}");
         return Err(io::Error::new(kind, problem));
     }
 }
@@ -102,9 +104,11 @@ mod tests {
     fn silent_source_is_given_up() {
         let (_messages, received) = channel();
 
-        let error = next_answer(&received, Duration::ZERO).err().unwrap();
+        let error = next_answer(&received, Duration::ZERO, "the copy")
+            .err()
+            .unwrap();
 
-        let expected = "the source does not answer while comparing the saved blocks";
+        let expected = "the source does not answer while comparing the copy";
         assert_eq!(error.to_string(), expected);
     }
 
