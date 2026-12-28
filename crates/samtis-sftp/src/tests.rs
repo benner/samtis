@@ -191,7 +191,10 @@ fn text_of_the_server_cannot_control_the_terminal() {
 
     let error = opening_error(&[version(), answer]).to_string();
 
-    let expected = format!("the server answered:  [2J 2J{} (4)", "x".repeat(193));
+    let expected = format!(
+        "the server answered:  [2J 2J{} (4) while opening the file",
+        "x".repeat(193)
+    );
     assert_eq!(error, expected);
 }
 
@@ -211,22 +214,31 @@ fn messages_of_ssh_get_the_image_name() {
 #[test]
 fn every_problem_while_opening_is_explained() {
     let damaged = "the server sent a damaged message";
+    let damaged_hello = "the server sent a damaged message while connecting";
+    let no_handle = Request::new(protocol::HANDLE).number(0);
     let no_size = Request::new(protocol::ATTRIBUTES).number(0).number(0);
     let half_a_state = Request::new(protocol::ATTRIBUTES).number(0).number(1);
     let only_size = Request::new(protocol::ATTRIBUTES).number(0).number(1);
     let only_size = only_size.long_number(u64::MAX);
-    let missing = io::Error::from(ErrorKind::NotFound).to_string();
-    let denied = io::Error::from(ErrorKind::PermissionDenied).to_string();
+    let while_opening = |problem: &str| format!("{problem} while opening the file");
+    let missing = while_opening(&io::Error::from(ErrorKind::NotFound).to_string());
+    let denied = while_opening(&io::Error::from(ErrorKind::PermissionDenied).to_string());
     for (answers, expected) in [
-        (vec![], "ssh ended without a connection"),
-        (vec![b"Welcome to the server".to_vec()], damaged),
-        (vec![vec![0; 8]], damaged),
-        (vec![version(), version()], damaged),
+        (vec![], "ssh ended while connecting"),
+        (vec![version()], &while_opening("ssh ended")),
+        (
+            vec![version(), handle()],
+            "ssh ended while reading the size",
+        ),
+        (vec![b"Welcome to the server".to_vec()], damaged_hello),
+        (vec![vec![0; 8]], damaged_hello),
+        (vec![version(), version()], &while_opening(damaged)),
+        (vec![version(), no_handle.into_bytes()], damaged),
         (vec![version(), status(0, 2)], &missing),
         (vec![version(), status(0, 3)], &denied),
         (
             vec![version(), status(0, 4)],
-            "the server answered: it broke (4)",
+            &while_opening("the server answered: it broke (4)"),
         ),
         (
             vec![version(), handle(), no_size.into_bytes()],
@@ -277,7 +289,8 @@ fn silent_server_is_given_up_and_its_process_ends() {
     let opened = Connection::open(input, output, process, "/disk.img", limit);
 
     let error = opened.err().unwrap();
-    assert_eq!(error.to_string(), "the server does not answer");
+    let expected = "the server does not answer while connecting";
+    assert_eq!(error.to_string(), expected);
     assert_eq!(ended.load(Ordering::SeqCst), 1);
 }
 

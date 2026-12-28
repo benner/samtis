@@ -1,8 +1,9 @@
 use std::collections::BTreeMap;
 use std::io::{self, ErrorKind};
-use std::sync::mpsc::channel;
+use std::sync::mpsc::{Receiver, channel};
+use std::time::Duration;
 
-use samtis_core::{ANSWER_TIME_LIMIT, BLOCK_SIZE, ImageId};
+use samtis_core::{ANSWER_TIME_LIMIT, BLOCK_SIZE, Block, ImageId};
 use samtis_store::DataFile;
 
 use crate::message::Message;
@@ -24,7 +25,8 @@ pub(crate) fn is_from(
     for number in spread(saved, BLOCKS_LOOKED_AT) {
         let start = number * BLOCK_SIZE;
         let mut bytes = vec![0; BLOCK_SIZE.min(size - start) as usize];
-        data.read(start, &mut bytes)?;
+        let read = data.read(start, &mut bytes);
+        read.map_err(|error| explained("the saved blocks cannot be read", &error))?;
         samples.insert(number, bytes);
     }
     let (empty, with_data): (Vec<u64>, Vec<u64>) = samples
@@ -35,23 +37,19 @@ pub(crate) fn is_from(
     numbers.truncate(BLOCKS_COMPARED);
     let (messages, received) = channel();
     let (image, line) = (ImageId(0), 0);
-    let mut line = source.connect(Answers {
+    let connected = source.connect(Answers {
         image,
         line,
         messages,
-    })?;
+    });
+    let mut line = connected
+        .map_err(|error| explained("no second connection to compare the saved blocks", &error))?;
     for &number in &numbers {
         line.request(number);
     }
     let mut is_compared = false;
-    let mut missing = numbers.len();
-    while missing > 0 {
-        let (block, bytes) = match received.recv_timeout(ANSWER_TIME_LIMIT) {
-            Ok(Message::Answer { block, bytes, .. }) => (block, bytes),
-            Ok(Message::LineAlive { .. }) => continue,
-            _ => return Err(ErrorKind::ConnectionAborted.into()),
-        };
-        missing -= 1;
+    for _ in numbers {
+        let (block, bytes) = next_answer(&received, ANSWER_TIME_LIMIT)?;
         let sample = &samples[&block.number];
         if let Some(bytes) = bytes.ok().filter(|bytes| bytes.len() == sample.len()) {
             if bytes != *sample {
@@ -69,6 +67,26 @@ pub(crate) fn is_from(
     }
 }
 
+fn explained(problem: &str, error: &io::Error) -> io::Error {
+    io::Error::new(error.kind(), format!("{problem}: {error}"))
+}
+
+fn next_answer(
+    received: &Receiver<Message>,
+    time_limit: Duration,
+) -> io::Result<(Block, io::Result<Vec<u8>>)> {
+    loop {
+        let (kind, problem) = match received.recv_timeout(time_limit) {
+            Ok(Message::Answer { block, bytes, .. }) => return Ok((block, bytes)),
+            Ok(Message::LineAlive { .. }) => continue,
+            Ok(_) => (ErrorKind::ConnectionAborted, "the connection was lost"),
+            Err(_) => (ErrorKind::TimedOut, "the source does not answer"),
+        };
+        let problem = format!("{problem} while comparing the saved blocks");
+        return Err(io::Error::new(kind, problem));
+    }
+}
+
 fn spread(numbers: &[u64], count: usize) -> Vec<u64> {
     let step = numbers.len().div_ceil(count).max(1);
     numbers.iter().copied().step_by(step).collect()
@@ -77,6 +95,16 @@ fn spread(numbers: &[u64], count: usize) -> Vec<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn silent_source_is_given_up() {
+        let (_messages, received) = channel();
+
+        let error = next_answer(&received, Duration::ZERO).err().unwrap();
+
+        let expected = "the source does not answer while comparing the saved blocks";
+        assert_eq!(error.to_string(), expected);
+    }
 
     #[test]
     fn blocks_are_taken_from_everywhere() {

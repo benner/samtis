@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::fmt::Display;
 use std::io::{self, BufReader, ErrorKind, Read, Write};
 use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
@@ -43,6 +44,20 @@ impl Requested {
     }
 }
 
+#[derive(Clone, Default)]
+struct Step(Arc<Mutex<&'static str>>);
+
+impl Step {
+    fn start(&self, name: &'static str) {
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = name;
+    }
+
+    fn failed(&self, kind: ErrorKind, problem: impl Display) -> io::Error {
+        let name = *self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        io::Error::new(kind, format!("{problem} while {name}"))
+    }
+}
+
 pub(crate) struct Connection {
     file: RemoteFile,
     requested: Requested,
@@ -67,10 +82,12 @@ impl Connection {
         let requested = Requested::default();
         let watcher = Arc::new(OnceLock::new());
         let input = Watched::new(input, watcher.clone());
+        let step = Step::default();
         let mut receiver = Receiver {
             input: BufReader::with_capacity(READ_BUFFER_SIZE, input),
             requests: requests.clone(),
             requested: requested.clone(),
+            step: step.clone(),
         };
         let (opened, result) = channel();
         let (start, started) = channel::<Answers>();
@@ -85,7 +102,7 @@ impl Connection {
                 answers.line_lost();
             }
         });
-        let silent = |_| io::Error::new(ErrorKind::TimedOut, "the server does not answer");
+        let silent = |_| step.failed(ErrorKind::TimedOut, "the server does not answer");
         let file = result.recv_timeout(time_limit).map_err(silent)??;
         Ok(Self {
             file,
@@ -117,18 +134,24 @@ struct Receiver {
     input: BufReader<Watched>,
     requests: Sender<Vec<u8>>,
     requested: Requested,
+    step: Step,
 }
 
 impl Receiver {
-    fn ask(&mut self, request: Request, kind: u8) -> io::Result<Answer> {
+    fn ask(&mut self, step: &'static str, request: Request, kind: u8) -> io::Result<Answer> {
+        self.step.start(step);
+        self.answer_to(request, kind)
+            .map_err(|error| match error.kind() {
+                ErrorKind::UnexpectedEof => {
+                    self.step.failed(ErrorKind::ConnectionAborted, "ssh ended")
+                }
+                kind => self.step.failed(kind, error),
+            })
+    }
+
+    fn answer_to(&mut self, request: Request, kind: u8) -> io::Result<Answer> {
         let _ = self.requests.send(request.into_bytes());
-        let mut answer = Answer::read(&mut self.input).map_err(|error| match error.kind() {
-            ErrorKind::UnexpectedEof => io::Error::new(
-                ErrorKind::ConnectionAborted,
-                "ssh ended without a connection",
-            ),
-            _ => error,
-        })?;
+        let mut answer = Answer::read(&mut self.input)?;
         answer.number()?;
         match answer.kind {
             found if found == kind => Ok(answer),
@@ -139,15 +162,20 @@ impl Receiver {
 
     fn open_file(&mut self, path: &str) -> io::Result<RemoteFile> {
         let hello = Request::new(protocol::INIT).number(protocol::PROTOCOL_VERSION);
-        self.ask(hello, protocol::VERSION)?;
+        self.ask("connecting", hello, protocol::VERSION)?;
         let open = Request::new(protocol::OPEN)
             .number(0)
             .text(path.as_bytes())
             .number(protocol::OPEN_FOR_READING)
             .number(0);
-        let handle = self.ask(open, protocol::HANDLE)?.text()?.to_vec();
+        let handle = self
+            .ask("opening the file", open, protocol::HANDLE)?
+            .text()?
+            .to_vec();
         let state = Request::new(protocol::FILE_STATE).number(0).text(&handle);
-        let size = self.ask(state, protocol::ATTRIBUTES)?.file_size()?;
+        let size = self
+            .ask("reading the size", state, protocol::ATTRIBUTES)?
+            .file_size()?;
         if size.div_ceil(BLOCK_SIZE) > u64::from(u32::MAX) {
             return Err(io::Error::new(
                 ErrorKind::FileTooLarge,

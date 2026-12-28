@@ -11,8 +11,10 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use crate::earlier_data::is_from;
 use crate::{Answers, Engine, Line, LocalFile, NamedSource, OnLineLoss, Source};
 use samtis_core::{BLOCK_SIZE, Event, EventKind, ImageId};
+use samtis_store::Folder;
 
 const IMAGE: ImageId = ImageId(0);
 const PATIENCE: Duration = Duration::from_secs(20);
@@ -586,12 +588,37 @@ fn restart_compares_what_the_source_can_deliver() {
     source.set(Behavior::LosesTheLine);
     assert_eq!(
         folder.error(source.named()),
-        "test://source: connection aborted"
+        "test://source: the connection was lost while comparing the saved blocks"
     );
     source.set(Behavior::FailsOnce);
     let (engine, _events) = folder.start(source.named());
 
     assert!(engine.read(IMAGE, 5 * BLOCK_SIZE, BLOCK_SIZE).unwrap() == source.block(5));
+}
+
+#[test]
+fn problems_before_the_comparison_are_explained() {
+    let folder = TestFolder::new("compare-problems");
+    let source = TestSource::new(20, Behavior::Works);
+    let (engine, _events) = folder.start(source.named());
+    drop(engine);
+    let size = source.size().unwrap();
+    let mut images = Folder::open(&folder.images()).unwrap();
+    let files = images.open_image("test.img", &source.address(), size);
+    let data = files.unwrap().data;
+    let error = || is_from(&source, &data, size, &[5]).err().unwrap();
+
+    source.shared.lock().unwrap().refused_connects = 1;
+    let refused = error().to_string();
+    let partial = folder.images().join("data/test.img.partial");
+    let partial = fs::File::options().write(true).open(partial).unwrap();
+    partial.set_len(0).unwrap();
+    let unreadable = error().to_string();
+
+    let expected = "no second connection to compare the saved blocks: connection refused";
+    assert_eq!(refused, expected);
+    let expected = "the saved blocks cannot be read: ";
+    assert!(unreadable.starts_with(expected), "{unreadable}");
 }
 
 #[test]
