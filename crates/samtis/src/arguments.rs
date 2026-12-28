@@ -3,6 +3,11 @@ use std::path::PathBuf;
 use clap::{Parser, Subcommand, ValueEnum};
 use samtis_engine::OnLineLoss;
 
+const ADDRESS_HELP: &str =
+    "sftp://[USER@]SERVER[:PORT]/PATH with %20 for a space, or file:///PATH with the path as it is";
+const SSH_CONFIG_HELP: &str =
+    "Settings for ssh, used instead of ~/.ssh/config and /etc/ssh/ssh_config";
+
 #[derive(Parser)]
 #[command(version, about)]
 pub(crate) struct Arguments {
@@ -53,15 +58,30 @@ pub(crate) enum Command {
         #[arg(
             long,
             value_name = "FILE",
-            help = "Settings for ssh, used instead of ~/.ssh/config and /etc/ssh/ssh_config"
+            help = SSH_CONFIG_HELP
         )]
         ssh_config: Option<PathBuf>,
         #[arg(
             required = true,
             value_name = "ADDRESS",
-            help = "sftp://[USER@]SERVER[:PORT]/PATH with %20 for a space, or file:///PATH with the path as it is"
+            help = ADDRESS_HELP
         )]
         addresses: Vec<String>,
+    },
+    #[command(about = "Take over a copy that was started with another program")]
+    Import {
+        #[arg(long, help = "Folder for samtis serve, without data of this image")]
+        folder: PathBuf,
+        #[arg(
+            long,
+            value_name = "FILE",
+            help = "The copy, complete or only its front part; it is not changed"
+        )]
+        from: PathBuf,
+        #[arg(long, value_name = "FILE", help = SSH_CONFIG_HELP)]
+        ssh_config: Option<PathBuf>,
+        #[arg(value_name = "ADDRESS", help = ADDRESS_HELP)]
+        address: String,
     },
 }
 
@@ -84,9 +104,11 @@ mod tests {
                 "sftp://server/disk.img",
             ];
             let arguments = Arguments::parse_from(start.iter().chain(options));
-            let Command::Serve { on_line_loss, .. } = arguments.command;
 
-            assert_eq!(OnLineLoss::from(on_line_loss), expected);
+            assert!(matches!(
+                arguments.command,
+                Command::Serve { on_line_loss, .. } if OnLineLoss::from(on_line_loss) == expected
+            ));
         }
     }
 }

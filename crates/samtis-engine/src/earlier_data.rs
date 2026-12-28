@@ -9,7 +9,7 @@ use crate::message::Message;
 use crate::source::{Answers, Source};
 
 const BLOCKS_COMPARED: usize = 16;
-const BLOCKS_LOOKED_AT: usize = 256;
+pub(crate) const BLOCKS_LOOKED_AT: usize = 256;
 
 pub(crate) fn is_from(
     source: &dyn Source,
@@ -86,7 +86,7 @@ fn next_answer(
     }
 }
 
-fn spread(numbers: &[u64], count: usize) -> Vec<u64> {
+pub(crate) fn spread(numbers: &[u64], count: usize) -> Vec<u64> {
     let step = numbers.len().div_ceil(count).max(1);
     numbers.iter().copied().step_by(step).collect()
 }
