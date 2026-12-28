@@ -105,8 +105,7 @@ impl Engine {
             let files = files.map_err(StartError::Store)?;
             let numbers: Vec<u64> = files.map.blocks().collect();
             let read = |start, bytes: &mut [u8]| files.data.read(start, bytes);
-            let unreadable = "the saved blocks cannot be read";
-            match is_from(&*source, size, &numbers, &read, unreadable) {
+            match is_from(&*source, size, &numbers, &read, "the saved blocks") {
                 Ok(true) => {}
                 Ok(false) => return Err(StartError::OtherData { address }),
                 Err(error) => return Err(StartError::Source { address, error }),

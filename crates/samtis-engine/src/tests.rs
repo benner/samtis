@@ -614,7 +614,7 @@ fn problems_before_the_comparison_are_explained() {
     let files = images.open_image("test.img", &source.address(), size);
     let data = files.unwrap().data;
     let read = |start, bytes: &mut [u8]| data.read(start, bytes);
-    let error = || is_from(&source, size, &[5], &read, "it is gone").unwrap_err();
+    let error = || is_from(&source, size, &[5], &read, "the copy").unwrap_err();
 
     source.shared.lock().unwrap().refused_connects = 1;
     let refused = error().to_string();
@@ -623,9 +623,12 @@ fn problems_before_the_comparison_are_explained() {
     partial.set_len(0).unwrap();
     let unreadable = error().to_string();
 
-    let expected = "no second connection to compare the saved blocks: connection refused";
+    let expected = "no connection to compare the copy: connection refused";
     assert_eq!(refused, expected);
-    assert!(unreadable.starts_with("it is gone: "), "{unreadable}");
+    assert!(
+        unreadable.starts_with("the copy cannot be read: "),
+        "{unreadable}"
+    );
 }
 
 #[test]
@@ -654,7 +657,7 @@ fn restart_is_refused_when_nothing_can_be_compared() {
     for behavior in [Behavior::Fails, Behavior::AnswersTooLittle] {
         source.set(behavior);
         let error = folder.error(source.named());
-        let start = "test://source: none of the saved blocks can be read again";
+        let start = "test://source: none of the compared blocks can be read there";
         assert!(error.starts_with(start), "{error}");
     }
 }

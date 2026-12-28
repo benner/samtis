@@ -89,6 +89,10 @@ pub fn import(
     } else {
         length / BLOCK_SIZE
     };
+    if count == 0 && size > 0 {
+        let problem = format!("it is shorter than one block of {BLOCK_SIZE} bytes");
+        return Err(bad_copy(problem));
+    }
     let numbers: Vec<u64> = (0..count).collect();
     let read = |start, bytes: &mut [u8]| file.read_exact_at(bytes, start);
     let complete_block = |number: u64| {
@@ -107,8 +111,7 @@ pub fn import(
         let problem = format!("all {looked_at} blocks that were looked at have gaps or many zeros");
         return Err(bad_copy(problem));
     }
-    let problem = "the copy cannot be read";
-    if !is_from(&*source, size, &complete, &read, problem).map_err(at_source)? {
+    if !is_from(&*source, size, &complete, &read, "the copy").map_err(at_source)? {
         let path = copy.to_path_buf();
         return Err(ImportError::Differs { path, address });
     }
