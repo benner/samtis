@@ -9,7 +9,7 @@ use std::thread::{self, JoinHandle};
 use samtis_core::{Block, Core, ImageId};
 use samtis_store::{DataFile, Folder, OpenError};
 
-use crate::earlier_data;
+use crate::earlier_data::is_from;
 use crate::event_loop::{EventLoop, ImageState, Listener, SaveTask};
 use crate::message::Message;
 use crate::source::{Answers, NamedSource, Source};
@@ -104,7 +104,9 @@ impl Engine {
             let files = folder.open_image(&name, &address, size);
             let files = files.map_err(StartError::Store)?;
             let numbers: Vec<u64> = files.map.blocks().collect();
-            match earlier_data::is_from(&*source, &files.data, size, &numbers) {
+            let read = |start, bytes: &mut [u8]| files.data.read(start, bytes);
+            let unreadable = "the saved blocks cannot be read";
+            match is_from(&*source, size, &numbers, &read, unreadable) {
                 Ok(true) => {}
                 Ok(false) => return Err(StartError::OtherData { address }),
                 Err(error) => return Err(StartError::Source { address, error }),

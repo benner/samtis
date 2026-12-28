@@ -1,6 +1,7 @@
 mod arguments;
 mod report;
 mod serve;
+mod source;
 
 use std::io::{self, Write};
 use std::process::ExitCode;

@@ -4,7 +4,6 @@ use std::sync::mpsc::{Receiver, channel};
 use std::time::Duration;
 
 use samtis_core::{ANSWER_TIME_LIMIT, BLOCK_SIZE, Block, ImageId};
-use samtis_store::DataFile;
 
 use crate::message::Message;
 use crate::source::{Answers, Source};
@@ -14,9 +13,10 @@ const BLOCKS_LOOKED_AT: usize = 256;
 
 pub(crate) fn is_from(
     source: &dyn Source,
-    data: &DataFile,
     size: u64,
     saved: &[u64],
+    read: &dyn Fn(u64, &mut [u8]) -> io::Result<()>,
+    unreadable: &str,
 ) -> io::Result<bool> {
     if saved.is_empty() {
         return Ok(true);
@@ -25,8 +25,7 @@ pub(crate) fn is_from(
     for number in spread(saved, BLOCKS_LOOKED_AT) {
         let start = number * BLOCK_SIZE;
         let mut bytes = vec![0; BLOCK_SIZE.min(size - start) as usize];
-        let read = data.read(start, &mut bytes);
-        read.map_err(|error| explained("the saved blocks cannot be read", &error))?;
+        read(start, &mut bytes).map_err(|error| explained(unreadable, &error))?;
         samples.insert(number, bytes);
     }
     let (empty, with_data): (Vec<u64>, Vec<u64>) = samples

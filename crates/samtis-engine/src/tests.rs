@@ -606,7 +606,8 @@ fn problems_before_the_comparison_are_explained() {
     let mut images = Folder::open(&folder.images()).unwrap();
     let files = images.open_image("test.img", &source.address(), size);
     let data = files.unwrap().data;
-    let error = || is_from(&source, &data, size, &[5]).err().unwrap();
+    let read = |start, bytes: &mut [u8]| data.read(start, bytes);
+    let error = || is_from(&source, size, &[5], &read, "it is gone").unwrap_err();
 
     source.shared.lock().unwrap().refused_connects = 1;
     let refused = error().to_string();
@@ -617,8 +618,7 @@ fn problems_before_the_comparison_are_explained() {
 
     let expected = "no second connection to compare the saved blocks: connection refused";
     assert_eq!(refused, expected);
-    let expected = "the saved blocks cannot be read: ";
-    assert!(unreadable.starts_with(expected), "{unreadable}");
+    assert!(unreadable.starts_with("it is gone: "), "{unreadable}");
 }
 
 #[test]
