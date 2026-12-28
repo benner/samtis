@@ -54,11 +54,12 @@ impl Mount {
 
     pub fn unmount_if_free(&self) -> io::Result<()> {
         let mut command = Command::new("fusermount3");
+        command.env("LC_ALL", "C");
         let output = command.args(["-u", "--"]).arg(&self.folder).output()?;
         let error = String::from_utf8_lossy(&output.stderr);
         if output.status.success() {
             Ok(())
-        } else if error.contains("busy") {
+        } else if error.trim_end().ends_with(": Device or resource busy") {
             Err(io::ErrorKind::ResourceBusy.into())
         } else {
             Err(io::Error::other(error))
