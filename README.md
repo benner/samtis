@@ -207,3 +207,7 @@ repeats it exactly.
 | `samtis-store` | Keeps the data and the block map on the disk |
 | `samtis-mount` | Shows the images as files through FUSE |
 | `samtis-simulator` | Tests the core in a made-up world |
+
+## Licence
+
+MIT, see [LICENSE](LICENSE).
