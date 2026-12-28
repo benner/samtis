@@ -275,7 +275,7 @@ fn unmount_reports_a_file_that_is_still_open() {
 
 #[test]
 fn unmount_from_outside_is_reported() {
-    let folder = TestFolder::new("outside");
+    let folder = TestFolder::new("outside-busy");
     let engine = folder.engine(vec![folder.local("disk.img", b"data")]);
     let (ended, end) = channel();
     let at_the_end = move || ended.send(()).unwrap();
