@@ -1,17 +1,18 @@
 use std::ffi::OsStr;
 use std::fs;
-use std::io::{self, Cursor, ErrorKind, Write};
-use std::net::{TcpListener, TcpStream};
+use std::io::{self, ErrorKind, Write};
+use std::net::{Shutdown, TcpListener, TcpStream};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::mpsc::channel;
+use std::sync::{Arc, Mutex, Weak};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use samtis_core::{BLOCK_SIZE, ImageId};
-use samtis_engine::{Answers, Engine, Line, NamedSource, OnLineLoss, Source};
+use samtis_core::{BLOCK_SIZE, Block, Event, EventKind, ImageId};
+use samtis_engine::{Answers, Engine, Line, Listener, NamedSource, OnLineLoss, Source};
 
 use crate::address::{Address, has_password};
 use crate::connection::Connection;
@@ -20,6 +21,8 @@ use crate::protocol::{self, Answer, Request};
 use crate::sftp::Sftp;
 
 const IMAGE: ImageId = ImageId(0);
+const OTHER_IMAGE: ImageId = ImageId(1);
+const MOMENT: Duration = Duration::from_millis(100);
 const PATIENCE: Duration = Duration::from_secs(10);
 const REGULAR_FILE: u32 = 0o100_644;
 const FOLDER: u32 = 0o040_755;
@@ -35,17 +38,16 @@ impl TestFolder {
     }
 
     fn engine(&self, source: impl Source) -> Engine {
-        let sources = vec![NamedSource {
-            name: "disk.img".to_string(),
-            source: Box::new(source),
-        }];
-        Engine::start(
-            &self.0.join("images"),
-            sources,
-            OnLineLoss::Fail,
-            Box::new(|_, _| {}),
-        )
-        .unwrap()
+        self.start(vec![source], Box::new(|_, _| {}))
+    }
+
+    fn start(&self, sources: Vec<impl Source>, listener: Listener) -> Engine {
+        let named = |(number, source)| NamedSource {
+            name: format!("disk_{number}.img"),
+            source: Box::new(source) as Box<dyn Source>,
+        };
+        let sources = sources.into_iter().enumerate().map(named).collect();
+        Engine::start(&self.0.join("images"), sources, OnLineLoss::Fail, listener).unwrap()
     }
 }
 
@@ -188,11 +190,31 @@ fn status(number: u32, code: u32) -> Vec<u8> {
     status.text(b"it broke").text(b"en").into_bytes()
 }
 
+fn opened(answers: &[Vec<u8>]) -> io::Result<u64> {
+    let (client, mut server) = UnixStream::pair()?;
+    let answers = answers.to_vec();
+    let serving = thread::spawn(move || {
+        for mut answer in answers {
+            let mut request = Answer::read(&mut server).unwrap();
+            if request.kind != protocol::INIT {
+                let number = request.number().unwrap();
+                answer[5..9].copy_from_slice(&number.to_be_bytes());
+            }
+            server.write_all(&answer).unwrap();
+        }
+        server.shutdown(Shutdown::Write).unwrap();
+        while Answer::read(&mut server).is_ok() {}
+    });
+    let (input, output) = (Box::new(client.try_clone()?), Box::new(client.try_clone()?));
+    let connection = Connection::open(input, output, Box::new(()), PATIENCE);
+    let size = connection.and_then(|connection| Ok(connection.open_file("/disk.img")?.size()));
+    client.shutdown(Shutdown::Both)?;
+    serving.join().unwrap();
+    size
+}
+
 fn opening_error(answers: &[Vec<u8>]) -> io::Error {
-    let input = Box::new(Cursor::new(answers.concat()));
-    let (output, process) = (Box::new(io::sink()), Box::new(()));
-    let opened = Connection::open(input, output, process, "/disk.img", PATIENCE);
-    opened.err().unwrap()
+    opened(answers).unwrap_err()
 }
 
 #[test]
@@ -273,13 +295,10 @@ fn every_problem_while_opening_is_explained() {
 #[test]
 fn largest_file_is_accepted() {
     let largest = u64::from(u32::MAX) * BLOCK_SIZE;
-    let answers = [version(), handle(), state(largest, REGULAR_FILE)];
-    let input = Box::new(Cursor::new(answers.concat()));
-    let (output, process) = (Box::new(io::sink()), Box::new(()));
 
-    let opened = Connection::open(input, output, process, "/disk.img", PATIENCE);
+    let size = opened(&[version(), handle(), state(largest, REGULAR_FILE)]);
 
-    assert_eq!(opened.unwrap().size(), largest);
+    assert_eq!(size.unwrap(), largest);
 }
 
 struct Ends(Arc<AtomicU32>);
@@ -298,7 +317,7 @@ fn silent_server_is_given_up_and_its_process_ends() {
 
     let limit = Duration::from_millis(50);
     let (input, output) = (Box::new(input), Box::new(io::sink()));
-    let opened = Connection::open(input, output, process, "/disk.img", limit);
+    let opened = Connection::open(input, output, process, limit);
 
     let error = opened.err().unwrap();
     let expected = "the server does not answer while connecting";
@@ -315,6 +334,8 @@ enum Fault {
     AnswerNobodyAskedFor,
     WrongKind,
     End,
+    EndLater,
+    Silence,
     Slow,
 }
 
@@ -324,6 +345,7 @@ struct FakeServer {
     fault: Fault,
     faults_left: Arc<AtomicU32>,
     connections: Arc<AtomicU32>,
+    connection: Arc<Mutex<Weak<Connection>>>,
     reads: Arc<AtomicU32>,
 }
 
@@ -334,6 +356,7 @@ impl FakeServer {
             fault,
             faults_left: Arc::new(AtomicU32::new(faults)),
             connections: Arc::default(),
+            connection: Arc::default(),
             reads: Arc::default(),
         }
     }
@@ -343,14 +366,31 @@ impl FakeServer {
         data.text(&self.content[start..start + length]).into_bytes()
     }
 
+    fn open(&self) -> io::Result<Arc<Connection>> {
+        self.connections.fetch_add(1, Ordering::SeqCst);
+        let (client, stream) = UnixStream::pair()?;
+        let server = self.clone();
+        thread::spawn(move || server.serve(stream));
+        let (input, output) = (Box::new(client.try_clone()?), Box::new(client.try_clone()?));
+        Connection::open(input, output, Box::new(Closes(client)), PATIENCE)
+    }
+
     fn serve(&self, mut stream: UnixStream) -> io::Result<()> {
         loop {
             let mut request = Answer::read(&mut stream)?;
             let number = request.number()?;
             let answer = match request.kind {
                 protocol::INIT => version(),
-                protocol::OPEN => handle(),
-                protocol::FILE_STATE => state(self.content.len() as u64, REGULAR_FILE),
+                protocol::OPEN => {
+                    let handle = Request::new(protocol::HANDLE).number(number);
+                    handle.text(b"file").into_bytes()
+                }
+                protocol::FILE_STATE => {
+                    let mut state = state(self.content.len() as u64, REGULAR_FILE);
+                    state[5..9].copy_from_slice(&number.to_be_bytes());
+                    state
+                }
+                protocol::CLOSE => status(number, 0),
                 _ => {
                     self.reads.fetch_add(1, Ordering::SeqCst);
                     assert_eq!(request.text()?, b"file");
@@ -371,6 +411,13 @@ impl FakeServer {
                             handle.text(b"file").into_bytes()
                         }
                         Fault::End => return Ok(()),
+                        Fault::EndLater => {
+                            thread::sleep(3 * MOMENT);
+                            return Ok(());
+                        }
+                        Fault::Silence => loop {
+                            Answer::read(&mut stream)?;
+                        },
                         Fault::Slow => {
                             let answer = self.data(number, start, length);
                             for bytes in answer.chunks(answer.len() / 9) {
@@ -387,6 +434,14 @@ impl FakeServer {
     }
 }
 
+struct Closes(UnixStream);
+
+impl Drop for Closes {
+    fn drop(&mut self) {
+        let _ = self.0.shutdown(Shutdown::Both);
+    }
+}
+
 impl Source for FakeServer {
     fn address(&self) -> String {
         "fake".to_string()
@@ -397,16 +452,17 @@ impl Source for FakeServer {
     }
 
     fn connect(&self, answers: Answers) -> io::Result<Box<dyn Line>> {
-        self.connections.fetch_add(1, Ordering::SeqCst);
-        let (client, stream) = UnixStream::pair()?;
-        let server = self.clone();
-        thread::spawn(move || server.serve(stream));
-        let (input, output) = (Box::new(client.try_clone()?), Box::new(client.try_clone()?));
-        let process = Box::new(client);
-        let connection = Connection::open(input, output, process, "/disk.img", PATIENCE)?;
-        assert_eq!(connection.size(), self.size()?);
-        connection.start(answers);
-        Ok(Box::new(connection))
+        let mut shared = self.connection.lock().unwrap();
+        let connection = match shared.upgrade() {
+            Some(connection) if !connection.has_ended() => connection,
+            _ => self.open()?,
+        };
+        *shared = Arc::downgrade(&connection);
+        drop(shared);
+        let file = connection.open_file("/disk.img")?;
+        assert_eq!(file.size(), self.size()?);
+        file.start(answers);
+        Ok(Box::new(file))
     }
 }
 
@@ -455,6 +511,76 @@ fn every_block_is_asked_for_once() {
     engine.read(IMAGE, 0, u64::MAX).unwrap();
 
     assert_eq!(server.reads.load(Ordering::SeqCst), 4);
+}
+
+fn read_both(engine: &Engine, server: &FakeServer) {
+    let is_right = |image| engine.read(image, 0, u64::MAX).unwrap() == server.content;
+    thread::scope(|scope| {
+        let first = scope.spawn(|| is_right(IMAGE));
+        thread::sleep(MOMENT);
+        assert!(is_right(OTHER_IMAGE));
+        assert!(first.join().unwrap());
+    });
+}
+
+#[test]
+fn files_share_a_connection_and_one_that_is_closed_does_not_disturb() {
+    let folder = TestFolder::new("shared");
+    let server = FakeServer::new(Fault::None, 0);
+    let engine = folder.start(vec![server.clone(), server.clone()], Box::new(|_, _| {}));
+    read_both(&engine, &server);
+    engine.stop();
+    drop(engine);
+    let engine = folder.start(vec![server.clone(), server.clone()], Box::new(|_, _| {}));
+    read_both(&engine, &server);
+
+    assert_eq!(server.connections.load(Ordering::SeqCst), 2);
+}
+
+#[test]
+fn only_the_first_block_in_the_queue_is_suspected_of_ending_the_connection() {
+    let folder = TestFolder::new("suspect");
+    let mut server = FakeServer::new(Fault::EndLater, 1);
+    server.content.truncate(BLOCK_SIZE as usize + 100);
+    let (events, received) = channel();
+    let listener = move |event: Event, _: Option<&str>| {
+        let _ = events.send(event.kind);
+    };
+    let sources = vec![server.clone(), server.clone()];
+    let engine = folder.start(sources, Box::new(listener));
+
+    engine.start_background();
+    let is_saved = |event: &EventKind| matches!(event, EventKind::SaveFinished { .. });
+    let next_event = || received.recv_timeout(PATIENCE).unwrap();
+    let mut events = Vec::new();
+    while events.iter().filter(|event| is_saved(event)).count() < 2 {
+        events.push(next_event());
+    }
+    read_both(&engine, &server);
+
+    let suspected = events.iter().filter_map(|event| match event {
+        EventKind::BlockSuspected { block, .. } => Some(*block),
+        _ => None,
+    });
+    let first = Block {
+        image: IMAGE,
+        number: 0,
+    };
+    assert_eq!(suspected.collect::<Vec<_>>(), [first]);
+    let is_lost = |event: &&EventKind| matches!(event, EventKind::LineLost { blocks: 2, .. });
+    assert_eq!(events.iter().filter(is_lost).count(), 2);
+    assert_eq!(server.connections.load(Ordering::SeqCst), 2);
+}
+
+#[test]
+fn silent_connection_is_replaced_for_all_files() {
+    let folder = TestFolder::new("silent");
+    let server = FakeServer::new(Fault::Silence, 1);
+    let engine = folder.start(vec![server.clone(), server.clone()], Box::new(|_, _| {}));
+
+    read_both(&engine, &server);
+
+    assert_eq!(server.connections.load(Ordering::SeqCst), 2);
 }
 
 fn server_program() -> &'static str {

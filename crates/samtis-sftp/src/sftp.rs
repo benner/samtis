@@ -11,7 +11,7 @@ use rustix::process::{Pid, Signal, kill_process_group};
 use samtis_engine::{Answers, FirstSize, Line, Source};
 
 use crate::address::Address;
-use crate::connection::Connection;
+use crate::connection::{Connection, OpenedFile};
 use crate::messages::forward;
 
 const CONNECT_TIME_LIMIT: Duration = Duration::from_secs(60);
@@ -37,7 +37,7 @@ pub struct Sftp {
     name: String,
     pub(crate) program: Vec<String>,
     config: Option<PathBuf>,
-    opened: Mutex<Option<Connection>>,
+    opened: Mutex<Option<OpenedFile>>,
     first_size: FirstSize,
 }
 
@@ -86,7 +86,7 @@ impl Sftp {
         command
     }
 
-    fn open(&self) -> io::Result<Connection> {
+    fn open(&self) -> io::Result<OpenedFile> {
         let mut process = self
             .command()
             .stdin(Stdio::piped())
@@ -113,14 +113,14 @@ impl Sftp {
                 child: process,
                 messages_ended,
             }),
-            &self.address.path,
             CONNECT_TIME_LIMIT,
         )?;
-        self.first_size.check(connection.size())?;
-        Ok(connection)
+        let file = connection.open_file(&self.address.path)?;
+        self.first_size.check(file.size())?;
+        Ok(file)
     }
 
-    fn take_opened(&self) -> Option<Connection> {
+    fn take_opened(&self) -> Option<OpenedFile> {
         let opened = self.opened.lock();
         opened.unwrap_or_else(PoisonError::into_inner).take()
     }
@@ -132,17 +132,17 @@ impl Source for Sftp {
     }
 
     fn size(&self) -> io::Result<u64> {
-        let connection = self.open()?;
-        let size = connection.size();
+        let file = self.open()?;
+        let size = file.size();
         let opened = self.opened.lock();
-        *opened.unwrap_or_else(PoisonError::into_inner) = Some(connection);
+        *opened.unwrap_or_else(PoisonError::into_inner) = Some(file);
         Ok(size)
     }
 
     fn connect(&self, answers: Answers) -> io::Result<Box<dyn Line>> {
-        let connection = self.take_opened().map_or_else(|| self.open(), Ok)?;
-        connection.start(answers);
-        Ok(Box::new(connection))
+        let file = self.take_opened().map_or_else(|| self.open(), Ok)?;
+        file.start(answers);
+        Ok(Box::new(file))
     }
 }
 

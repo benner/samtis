@@ -5,6 +5,7 @@ use crate::messages::printable;
 pub(crate) const INIT: u8 = 1;
 pub(crate) const VERSION: u8 = 2;
 pub(crate) const OPEN: u8 = 3;
+pub(crate) const CLOSE: u8 = 4;
 pub(crate) const READ: u8 = 5;
 pub(crate) const FILE_STATE: u8 = 8;
 pub(crate) const STATUS: u8 = 101;

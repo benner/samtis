@@ -1,69 +1,120 @@
 use std::collections::BTreeMap;
-use std::fmt::Display;
 use std::io::{self, BufReader, ErrorKind, Read, Write};
-use std::sync::mpsc::{Sender, channel};
+use std::sync::mpsc::{RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use samtis_core::BLOCK_SIZE;
 use samtis_engine::{Answers, Line};
 
 use crate::protocol::{self, Answer, Request, damaged};
-use crate::watched::{OnAlive, Watched};
+use crate::watched::Watched;
 
 const READ_BUFFER_SIZE: usize = 256 * 1024;
+const LONGEST_SILENCE: Duration = Duration::from_secs(10);
 
-#[derive(Clone)]
 struct RemoteFile {
     handle: Vec<u8>,
     size: u64,
 }
 
 impl RemoteFile {
-    fn length_of(&self, number: u32) -> u64 {
-        BLOCK_SIZE.min(self.size - u64::from(number) * BLOCK_SIZE)
+    fn length_of(&self, block: u64) -> u64 {
+        BLOCK_SIZE.min(self.size - block * BLOCK_SIZE)
     }
 
-    fn read_rest(&self, number: u32, here: u64) -> Vec<u8> {
+    fn read_rest(&self, number: u32, block: u64, here: u64) -> Vec<u8> {
         Request::new(protocol::READ)
             .number(number)
             .text(&self.handle)
-            .long_number(u64::from(number) * BLOCK_SIZE + here)
-            .number((self.length_of(number) - here) as u32)
+            .long_number(block * BLOCK_SIZE + here)
+            .number((self.length_of(block) - here) as u32)
             .into_bytes()
     }
 }
 
-#[derive(Clone, Default)]
-struct Requested(Arc<Mutex<BTreeMap<u32, Vec<u8>>>>);
+enum Waiting {
+    Block {
+        file: u32,
+        block: u64,
+        bytes: Vec<u8>,
+    },
+    Question(Sender<io::Result<Answer>>),
+    Nobody,
+}
 
-impl Requested {
-    fn blocks(&self) -> MutexGuard<'_, BTreeMap<u32, Vec<u8>>> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+struct StartedFile {
+    remote: Arc<RemoteFile>,
+    answers: Answers,
+}
+
+struct State {
+    has_ended: bool,
+    heard: Instant,
+    next_number: u32,
+    waiting: BTreeMap<u32, Waiting>,
+    files: BTreeMap<u32, StartedFile>,
+}
+
+impl State {
+    fn new_number(&mut self) -> u32 {
+        self.next_number += 1;
+        self.next_number
+    }
+
+    fn add(&mut self, waiting: Waiting) -> u32 {
+        let number = self.new_number();
+        self.waiting.insert(number, waiting);
+        number
     }
 }
 
-#[derive(Clone, Default)]
-struct Step(Arc<Mutex<&'static str>>);
+#[derive(Clone)]
+struct SharedState(Arc<Mutex<State>>);
 
-impl Step {
-    fn start(&self, name: &'static str) {
-        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = name;
+impl SharedState {
+    fn get(&self) -> MutexGuard<'_, State> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn failed(&self, kind: ErrorKind, problem: impl Display) -> io::Error {
-        let name = *self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        io::Error::new(kind, format!("{problem} while {name}"))
+    fn heard(&self) {
+        let mut state = self.get();
+        state.heard = Instant::now();
+        for file in state.files.values() {
+            file.answers.line_alive();
+        }
+    }
+
+    fn end(&self, error: &io::Error) {
+        let mut state = self.get();
+        state.has_ended = true;
+        let waiting = std::mem::take(&mut state.waiting);
+        let suspect = waiting.values().next().and_then(|first| match first {
+            Waiting::Block { file, .. } => Some(*file),
+            _ => None,
+        });
+        for (number, file) in std::mem::take(&mut state.files) {
+            if suspect != Some(number) {
+                file.answers.line_alive();
+            }
+            file.answers.line_lost();
+        }
+        let questions = waiting.into_values().filter_map(|waiting| match waiting {
+            Waiting::Question(reply) => Some(reply),
+            _ => None,
+        });
+        for reply in questions {
+            let _ = reply.send(Err(io::Error::new(error.kind(), error.to_string())));
+        }
     }
 }
 
 pub(crate) struct Connection {
-    file: RemoteFile,
-    requested: Requested,
+    state: SharedState,
     requests: Sender<Vec<u8>>,
-    start: Sender<Answers>,
-    _process: Box<dyn Send>,
+    process: Mutex<Option<Box<dyn Send>>>,
+    time_limit: Duration,
 }
 
 impl Connection {
@@ -71,143 +122,292 @@ impl Connection {
         input: Box<dyn Read + Send>,
         mut output: Box<dyn Write + Send>,
         process: Box<dyn Send>,
-        path: &str,
         time_limit: Duration,
-    ) -> io::Result<Self> {
+    ) -> io::Result<Arc<Self>> {
         let (requests, waiting) = channel::<Vec<u8>>();
         thread::spawn(move || {
             let mut requests = waiting.iter();
             let _ = requests.try_for_each(|request| output.write_all(&request));
         });
-        let requested = Requested::default();
-        let on_alive = OnAlive::default();
-        let input = Watched::new(input, on_alive.clone());
-        let step = Step::default();
+        let state = SharedState(Arc::new(Mutex::new(State {
+            has_ended: false,
+            heard: Instant::now(),
+            next_number: 0,
+            waiting: BTreeMap::new(),
+            files: BTreeMap::new(),
+        })));
+        let hello = Request::new(protocol::INIT).number(protocol::PROTOCOL_VERSION);
+        let _ = requests.send(hello.into_bytes());
+        let alive = state.clone();
+        let input = Watched::new(input, Box::new(move || alive.heard()));
         let mut receiver = Receiver {
             input: BufReader::with_capacity(READ_BUFFER_SIZE, input),
             requests: requests.clone(),
-            requested: requested.clone(),
-            step: step.clone(),
+            state: state.clone(),
         };
-        let (opened, result) = channel();
-        let (start, started) = channel::<Answers>();
-        let path = path.to_string();
+        let (greeted, greeting) = channel();
         thread::spawn(move || {
-            let file = receiver.open_file(&path);
-            let remote_file = file.as_ref().ok().cloned();
-            let _ = opened.send(file);
-            if let (Some(file), Ok(answers)) = (remote_file, started.recv()) {
-                let alive = answers.clone();
-                let _ = on_alive.set(Box::new(move || alive.line_alive()));
-                let _ = receiver.deliver(&file, &answers);
-                answers.line_lost();
+            let hello = receiver.greet();
+            let is_greeted = hello.is_ok();
+            let _ = greeted.send(hello);
+            if is_greeted {
+                let ended = receiver.deliver();
+                receiver.state.end(&ended);
             }
         });
-        let silent = |_| step.failed(ErrorKind::TimedOut, "the server does not answer");
-        let file = result.recv_timeout(time_limit).map_err(silent)??;
-        Ok(Self {
-            file,
-            requested,
+        let connection = Self {
+            state,
             requests,
-            start,
-            _process: process,
-        })
+            process: Mutex::new(Some(process)),
+            time_limit,
+        };
+        let step = "connecting";
+        let greeting = greeting.recv_timeout(time_limit);
+        greeting
+            .map_err(|_| silent(step))?
+            .map_err(|error| failed(&error, step))?;
+        Ok(Arc::new(connection))
     }
 
-    pub(crate) fn size(&self) -> u64 {
-        self.file.size
+    #[cfg(test)]
+    pub(crate) fn has_ended(&self) -> bool {
+        let is_closed = self.process().is_none();
+        is_closed || self.state.get().has_ended
     }
 
-    pub(crate) fn start(&self, answers: Answers) {
-        let _ = self.start.send(answers);
+    fn process(&self) -> MutexGuard<'_, Option<Box<dyn Send>>> {
+        self.process.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub(crate) fn open_file(self: &Arc<Self>, path: &str) -> io::Result<OpenedFile> {
+        let mut handle = self.ask("opening the file", protocol::HANDLE, |number| {
+            Request::new(protocol::OPEN)
+                .number(number)
+                .text(path.as_bytes())
+                .number(protocol::OPEN_FOR_READING)
+                .number(0)
+        })?;
+        let handle = handle.text()?.to_vec();
+        let mut file = OpenedFile {
+            remote: Arc::new(RemoteFile { handle, size: 0 }),
+            number: self.state.get().new_number(),
+            connection: self.clone(),
+        };
+        let handle = &file.remote.handle;
+        let mut state = self.ask("reading the size", protocol::ATTRIBUTES, |number| {
+            let request = Request::new(protocol::FILE_STATE).number(number);
+            request.text(handle)
+        })?;
+        let size = state.file_size()?;
+        if size.div_ceil(BLOCK_SIZE) > u64::from(u32::MAX) {
+            let error = "the file is too large";
+            return Err(io::Error::new(ErrorKind::FileTooLarge, error));
+        }
+        file.remote = Arc::new(RemoteFile {
+            handle: handle.clone(),
+            size,
+        });
+        Ok(file)
+    }
+
+    fn ask(
+        &self,
+        step: &str,
+        kind: u8,
+        request: impl FnOnce(u32) -> Request,
+    ) -> io::Result<Answer> {
+        let (reply, answer) = channel();
+        let mut state = self.state.get();
+        if state.has_ended {
+            return Err(failed(&ErrorKind::UnexpectedEof.into(), step));
+        }
+        let number = state.add(Waiting::Question(reply));
+        let _ = self.requests.send(request(number).into_bytes());
+        drop(state);
+        let answer = answer.recv_timeout(self.time_limit);
+        if let Err(RecvTimeoutError::Timeout) = answer {
+            self.close();
+        }
+        let answer = answer.map_err(|_| silent(step))?;
+        let is_right = |mut answer: Answer| match answer.kind {
+            found if found == kind => Ok(answer),
+            protocol::STATUS => Err(answer.error()),
+            _ => Err(damaged()),
+        };
+        answer
+            .and_then(is_right)
+            .map_err(|error| failed(&error, step))
+    }
+
+    fn close(&self) {
+        let process = self.process().take();
+        drop(process);
     }
 }
 
-impl Line for Connection {
+fn silent(step: &str) -> io::Error {
+    let error = io::Error::new(ErrorKind::TimedOut, "the server does not answer");
+    failed(&error, step)
+}
+
+fn failed(error: &io::Error, step: &str) -> io::Error {
+    match error.kind() {
+        ErrorKind::UnexpectedEof => {
+            let problem = format!("ssh ended while {step}");
+            io::Error::new(ErrorKind::ConnectionAborted, problem)
+        }
+        kind => io::Error::new(kind, format!("{error} while {step}")),
+    }
+}
+
+pub(crate) struct OpenedFile {
+    remote: Arc<RemoteFile>,
+    number: u32,
+    connection: Arc<Connection>,
+}
+
+impl OpenedFile {
+    pub(crate) fn size(&self) -> u64 {
+        self.remote.size
+    }
+
+    pub(crate) fn start(&self, answers: Answers) {
+        let mut state = self.connection.state.get();
+        if state.has_ended {
+            answers.line_lost();
+            return;
+        }
+        let remote = self.remote.clone();
+        state
+            .files
+            .insert(self.number, StartedFile { remote, answers });
+    }
+}
+
+impl Line for OpenedFile {
     fn request(&mut self, block: u64) {
-        let number = block as u32;
-        self.requested.blocks().insert(number, Vec::new());
-        let _ = self.requests.send(self.file.read_rest(number, 0));
+        let mut state = self.connection.state.get();
+        let (file, bytes) = (self.number, Vec::new());
+        let number = state.add(Waiting::Block { file, block, bytes });
+        let request = self.remote.read_rest(number, block, 0);
+        let _ = self.connection.requests.send(request);
+    }
+}
+
+impl Drop for OpenedFile {
+    fn drop(&mut self) {
+        let mut state = self.connection.state.get();
+        let mut has_requests = false;
+        state.files.remove(&self.number);
+        for waiting in state.waiting.values_mut() {
+            if matches!(waiting, Waiting::Block { file, .. } if *file == self.number) {
+                *waiting = Waiting::Nobody;
+                has_requests = true;
+            }
+        }
+        let is_silent = has_requests && state.heard.elapsed() >= LONGEST_SILENCE;
+        if !state.has_ended {
+            let number = state.add(Waiting::Nobody);
+            let close = Request::new(protocol::CLOSE).number(number);
+            let close = close.text(&self.remote.handle).into_bytes();
+            let _ = self.connection.requests.send(close);
+        }
+        drop(state);
+        if is_silent {
+            self.connection.close();
+        }
     }
 }
 
 struct Receiver {
     input: BufReader<Watched>,
     requests: Sender<Vec<u8>>,
-    requested: Requested,
-    step: Step,
+    state: SharedState,
 }
 
 impl Receiver {
-    fn ask(&mut self, step: &'static str, request: Request, kind: u8) -> io::Result<Answer> {
-        self.step.start(step);
-        self.answer_to(request, kind)
-            .map_err(|error| match error.kind() {
-                ErrorKind::UnexpectedEof => {
-                    self.step.failed(ErrorKind::ConnectionAborted, "ssh ended")
-                }
-                kind => self.step.failed(kind, error),
-            })
-    }
-
-    fn answer_to(&mut self, request: Request, kind: u8) -> io::Result<Answer> {
-        let _ = self.requests.send(request.into_bytes());
-        let mut answer = Answer::read(&mut self.input)?;
-        answer.number()?;
-        match answer.kind {
-            found if found == kind => Ok(answer),
-            protocol::STATUS => Err(answer.error()),
-            _ => Err(damaged()),
+    fn greet(&mut self) -> io::Result<()> {
+        let mut hello = Answer::read(&mut self.input)?;
+        hello.number()?;
+        if hello.kind == protocol::VERSION {
+            Ok(())
+        } else {
+            Err(damaged())
         }
     }
 
-    fn open_file(&mut self, path: &str) -> io::Result<RemoteFile> {
-        let hello = Request::new(protocol::INIT).number(protocol::PROTOCOL_VERSION);
-        self.ask("connecting", hello, protocol::VERSION)?;
-        let open = Request::new(protocol::OPEN)
-            .number(0)
-            .text(path.as_bytes())
-            .number(protocol::OPEN_FOR_READING)
-            .number(0);
-        let handle = self
-            .ask("opening the file", open, protocol::HANDLE)?
-            .text()?
-            .to_vec();
-        let state = Request::new(protocol::FILE_STATE).number(0).text(&handle);
-        let size = self
-            .ask("reading the size", state, protocol::ATTRIBUTES)?
-            .file_size()?;
-        if size.div_ceil(BLOCK_SIZE) > u64::from(u32::MAX) {
-            return Err(io::Error::new(
-                ErrorKind::FileTooLarge,
-                "the file is too large",
-            ));
-        }
-        Ok(RemoteFile { handle, size })
-    }
-
-    fn deliver(&mut self, file: &RemoteFile, answers: &Answers) -> io::Result<()> {
+    fn deliver(&mut self) -> io::Error {
         loop {
-            let mut answer = Answer::read(&mut self.input)?;
-            let number = answer.number()?;
-            let requested = self.requested.blocks().remove(&number);
-            let mut bytes = requested.ok_or_else(damaged)?;
-            let result = match answer.kind {
-                protocol::DATA => {
-                    let more = answer.text()?;
-                    bytes.extend(more);
-                    let here = bytes.len() as u64;
-                    if !more.is_empty() && here < file.length_of(number) {
-                        self.requested.blocks().insert(number, bytes);
-                        let _ = self.requests.send(file.read_rest(number, here));
-                        continue;
-                    }
-                    Ok(bytes)
-                }
-                protocol::STATUS => Err(answer.error()),
-                _ => return Err(damaged()),
-            };
-            answers.answer(u64::from(number), result);
+            let answer = Answer::read(&mut self.input);
+            if let Err(error) = answer.and_then(|answer| self.pass_on(answer)) {
+                return error;
+            }
         }
+    }
+
+    fn pass_on(&mut self, mut answer: Answer) -> io::Result<()> {
+        let number = answer.number()?;
+        let mut state = self.state.get();
+        let (file, block, mut bytes) = match state.waiting.remove(&number).ok_or_else(damaged)? {
+            Waiting::Block { file, block, bytes } => (file, block, bytes),
+            Waiting::Question(reply) => {
+                let _ = reply.send(Ok(answer));
+                return Ok(());
+            }
+            Waiting::Nobody => return Ok(()),
+        };
+        let StartedFile { remote, answers } = &state.files[&file];
+        let result = match answer.kind {
+            protocol::DATA => {
+                let more = answer.text()?;
+                bytes.extend(more);
+                let here = bytes.len() as u64;
+                if !more.is_empty() && here < remote.length_of(block) {
+                    let _ = self.requests.send(remote.read_rest(number, block, here));
+                    let rest = Waiting::Block { file, block, bytes };
+                    state.waiting.insert(number, rest);
+                    return Ok(());
+                }
+                Ok(bytes)
+            }
+            protocol::STATUS => Err(answer.error()),
+            _ => return Err(damaged()),
+        };
+        answers.answer(block, result);
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::os::unix::net::UnixStream;
+
+    use super::*;
+
+    #[test]
+    fn file_without_requests_is_closed_and_the_quiet_connection_stays() {
+        let (client, mut server) = UnixStream::pair().unwrap();
+        let hello = Request::new(protocol::VERSION).number(3);
+        server.write_all(&hello.into_bytes()).unwrap();
+        let (input, output) = (client.try_clone().unwrap(), client);
+        let limit = Duration::from_secs(10);
+        let process = Box::new(());
+        let connection = Connection::open(Box::new(input), Box::new(output), process, limit);
+        let connection = connection.unwrap();
+        connection.state.get().heard = Instant::now() - 2 * LONGEST_SILENCE;
+        let handle = b"file".to_vec();
+
+        drop(OpenedFile {
+            remote: Arc::new(RemoteFile { handle, size: 5 }),
+            number: 7,
+            connection: connection.clone(),
+        });
+
+        assert!(!connection.has_ended());
+        Answer::read(&mut server).unwrap();
+        let mut close = Answer::read(&mut server).unwrap();
+        assert_eq!(close.kind, protocol::CLOSE);
+        close.number().unwrap();
+        assert_eq!(close.text().unwrap(), b"file");
     }
 }
