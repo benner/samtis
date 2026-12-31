@@ -187,6 +187,14 @@ impl Engine {
         let _ = self.messages.send(Message::StartBackground);
     }
 
+    pub fn pause(&self, image: ImageId) {
+        let _ = self.messages.send(Message::Pause(image));
+    }
+
+    pub fn resume(&self, image: ImageId) {
+        let _ = self.messages.send(Message::Resume(image));
+    }
+
     pub fn stop(&self) {
         let _ = self.messages.send(Message::Stop);
         let threads = self.threads.lock();

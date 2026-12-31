@@ -9,7 +9,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use rustix::process::{Resource, Rlimit, getrlimit, setrlimit};
-use samtis_core::Event;
+use samtis_core::{Event, ImageId};
 use samtis_engine::{Engine, Settings};
 use samtis_mount::{Access, Mount};
 use samtis_sftp::Servers;
@@ -81,8 +81,18 @@ pub(crate) fn serve(
         Box::new(send_event),
     )?);
     let _ = report.0.set(Mutex::new(Report::new(engine.images())));
-    let asked = report.clone();
-    let control = Control::listen(folder, move |Request::Status| asked.get().status());
+    let (asked, controlled, stopping) = (report.clone(), engine.clone(), notices.clone());
+    let control = Control::listen(folder, move |request| {
+        match request {
+            Request::Status => {}
+            Request::Pause(names) => for_images(&controlled, &names, Engine::pause)?,
+            Request::Resume(names) => for_images(&controlled, &names, Engine::resume)?,
+            Request::Stop => {
+                let _ = stopping.send(Notice::Signal);
+            }
+        }
+        Ok(asked.get().status())
+    });
     if let Err(error) = &control {
         print_line(&format!("samtis control does not work: {error}"));
     }
@@ -111,6 +121,22 @@ pub(crate) fn serve(
     } else {
         Err(failures.join(", ").into())
     }
+}
+
+fn for_images(
+    engine: &Engine,
+    names: &[String],
+    action: impl Fn(&Engine, ImageId),
+) -> Result<(), String> {
+    let is_known = |name: &&String| engine.images().any(|image| image.name == **name);
+    if let Some(unknown) = names.iter().find(|name| !is_known(name)) {
+        return Err(format!("no image is called {unknown}"));
+    }
+    engine
+        .images()
+        .filter(|image| names.is_empty() || names.contains(&image.name))
+        .for_each(|image| action(engine, image.id));
+    Ok(())
 }
 
 fn allow_many_open_files() {

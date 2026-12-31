@@ -16,6 +16,7 @@ struct Progress {
     blocks_here: u64,
     blocks_saved: u64,
     has_line: bool,
+    is_paused: bool,
     disk_has_failed: bool,
 }
 
@@ -40,6 +41,7 @@ impl Progress {
         ImageStatus {
             name: self.name.clone(),
             state,
+            is_paused: self.is_paused,
             size: self.size,
             bytes_here: bytes(self.blocks_here),
             bytes_saved: bytes(self.blocks_saved),
@@ -67,6 +69,7 @@ impl Report {
             blocks_here: image.blocks_at_start,
             blocks_saved: image.blocks_at_start,
             has_line: true,
+            is_paused: false,
             disk_has_failed: false,
         });
         Self {
@@ -115,6 +118,8 @@ impl Report {
             EventKind::LineLost { image, .. } => self.images[image.0].has_line = false,
             EventKind::LineRestored { image, .. } => self.images[image.0].has_line = true,
             EventKind::DiskFailed { image, .. } => self.images[image.0].disk_has_failed = true,
+            EventKind::Paused(image) => self.images[image.0].is_paused = true,
+            EventKind::Resumed(image) => self.images[image.0].is_paused = false,
             EventKind::SpaceIsLow => self.space_is_low = true,
             EventKind::SpaceIsFree => self.space_is_low = false,
             _ => {}
@@ -164,6 +169,8 @@ impl Report {
                     is_complete.then_some("everything is saved")?.to_string(),
                 )
             }
+            EventKind::Paused(image) => (*image, "the background download is paused".to_string()),
+            EventKind::Resumed(image) => (*image, "the background download goes on".to_string()),
             EventKind::BlockUnreadable(block) => {
                 let position = block.number * BLOCK_SIZE;
                 let text =
@@ -305,6 +312,8 @@ mod tests {
             },
             EventKind::DiskFailed { image, blocks: 1 },
             EventKind::BackgroundHeld,
+            EventKind::Paused(image),
+            EventKind::Resumed(image),
             EventKind::SpaceIsLow,
             EventKind::SpaceIsFree,
         ];
@@ -321,6 +330,8 @@ mod tests {
             "server: no connection, next try in 4 s: it broke",
             "server: connected again after 7 s",
             "disk.img: cannot save data: it broke; only saved data can be read until a restart",
+            "disk.img: the background download is paused",
+            "disk.img: the background download goes on",
             "disk space is low, the background download waits; make space or use a smaller --keep-free",
             "enough disk space again, the background download goes on",
         ];

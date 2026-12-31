@@ -79,6 +79,19 @@ disk_D.img: 100% is here, 120.0 of 120.0 GiB, everything is saved
 
 `status --json` prints the same for scripts, with all sizes in bytes.
 
+Does somebody else need the line for an hour? Pause the background download.
+Your tools can still read everything:
+
+```sh
+samtis control --folder ~/case-7 pause
+samtis control --folder ~/case-7 resume
+```
+
+Add file names, like `pause disk_C.img`, to pause only these images. A new start
+of `samtis serve` forgets the pause.
+
+`samtis control --folder ~/case-7 stop` does the same as Ctrl+C.
+
 ### Addresses
 
 - `sftp://server/evidence/disk_C.img` is a file on a server. Write a space as

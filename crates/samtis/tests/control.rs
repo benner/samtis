@@ -45,9 +45,13 @@ impl TestFolder {
     }
 
     fn status(&self, options: &[&str]) -> (Option<i32>, String, String) {
+        self.control(&[&["status"], options].concat())
+    }
+
+    fn control(&self, arguments: &[&str]) -> (Option<i32>, String, String) {
         let mut command = Command::new(PROGRAM);
         command.args(["control", "--folder"]).arg(self.images());
-        let output = command.arg("status").args(options).output().unwrap();
+        let output = command.args(arguments).output().unwrap();
         let [text, errors] = [output.stdout, output.stderr].map(String::from_utf8);
         (output.status.code(), text.unwrap(), errors.unwrap())
     }
@@ -119,6 +123,37 @@ fn status_of_a_running_program_is_shown_and_ends_with_it() {
     );
     assert_eq!(after, (Some(1), String::new(), error));
     assert!(!folder.socket().exists());
+}
+
+#[test]
+fn background_can_be_paused_and_the_program_stopped_from_outside() {
+    let folder = TestFolder::new("pause");
+    let mut program = folder.serve();
+    program.wait_for("everything is saved");
+
+    let unknown = folder.control(&["pause", "disk.img", "other.img"]);
+    let paused = folder.control(&["pause"]);
+    program.wait_for("disk.img: the background download is paused");
+    let status = folder.status(&[]);
+    let paused_json = folder.status(&["--json"]);
+    let resumed = folder.control(&["resume", "disk.img"]);
+    program.wait_for("disk.img: the background download goes on");
+    let resumed_json = folder.status(&["--json"]);
+    let stopped = folder.control(&["stop"]);
+
+    assert!(program.child.wait().unwrap().success());
+    let error = "samtis: no image is called other.img\n";
+    assert_eq!(unknown, (Some(1), String::new(), error.to_string()));
+    assert_eq!(paused.1, "the background download is paused\n");
+    assert!(status.1.ends_with("everything is saved\n"));
+    let is_paused = |status: &str| {
+        serde_json::from_str::<Value>(status).unwrap()["images"][0]["is_paused"].clone()
+    };
+    assert_eq!(is_paused(&paused_json.1), true);
+    assert_eq!(is_paused(&resumed_json.1), false);
+    assert_eq!(resumed.1, "the background download goes on\n");
+    let text = "samtis serve stops as soon as nothing uses the images\n";
+    assert_eq!(stopped, (Some(0), text.to_string(), String::new()));
 }
 
 #[test]

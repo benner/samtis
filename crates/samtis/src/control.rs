@@ -11,6 +11,7 @@ use std::time::Duration;
 use samtis_store::CONTROL_SOCKET;
 use serde::{Deserialize, Serialize};
 
+use crate::arguments::ControlCommand;
 use crate::progress::print_line;
 use crate::status::Status;
 
@@ -21,6 +22,9 @@ const LONGEST_REQUEST: u64 = 4096;
 #[serde(rename_all = "snake_case")]
 pub(crate) enum Request {
     Status,
+    Pause(Vec<String>),
+    Resume(Vec<String>),
+    Stop,
 }
 
 struct SocketPath {
@@ -45,7 +49,7 @@ pub(crate) struct Control(SocketPath);
 impl Control {
     pub(crate) fn listen(
         folder: &Path,
-        answer: impl Fn(Request) -> Status + Send + 'static,
+        answer: impl Fn(Request) -> Result<Status, String> + Send + 'static,
     ) -> io::Result<Self> {
         let socket = SocketPath::new(folder)?;
         let _ = fs::remove_file(&socket.path);
@@ -67,13 +71,17 @@ impl Drop for Control {
     }
 }
 
-fn reply(mut stream: &UnixStream, answer: impl Fn(Request) -> Status) -> io::Result<()> {
+fn reply(
+    mut stream: &UnixStream,
+    answer: impl Fn(Request) -> Result<Status, String>,
+) -> io::Result<()> {
     stream.set_read_timeout(Some(TIME_LIMIT))?;
     stream.set_write_timeout(Some(TIME_LIMIT))?;
     let mut line = String::new();
     BufReader::new(stream.take(LONGEST_REQUEST)).read_line(&mut line)?;
-    let result = serde_json::from_str(&line).map(answer);
-    let result = result.map_err(|error| format!("unknown request: {error}"));
+    let request = serde_json::from_str(&line);
+    let request = request.map_err(|error| format!("unknown request: {error}"));
+    let result = request.and_then(answer);
     let mut bytes = serde_json::to_vec(&result)?;
     bytes.push(b'\n');
     stream.write_all(&bytes)
@@ -97,13 +105,27 @@ fn ask(folder: &Path, request: &Request) -> Result<Status, Box<dyn Error>> {
     Ok(result?)
 }
 
-pub(crate) fn show_status(folder: &Path, as_json: bool) -> Result<(), Box<dyn Error>> {
-    let status = ask(folder, &Request::Status)?;
-    if as_json {
-        print_line(&serde_json::to_string_pretty(&status)?);
-    } else {
-        for line in status.lines() {
-            print_line(&line);
+pub(crate) fn control(folder: &Path, command: ControlCommand) -> Result<(), Box<dyn Error>> {
+    match command {
+        ControlCommand::Status { json } => {
+            let status = ask(folder, &Request::Status)?;
+            if json {
+                print_line(&serde_json::to_string_pretty(&status)?);
+            } else {
+                status.lines().iter().for_each(|line| print_line(line));
+            }
+        }
+        ControlCommand::Pause { names } => {
+            ask(folder, &Request::Pause(names))?;
+            print_line("the background download is paused");
+        }
+        ControlCommand::Resume { names } => {
+            ask(folder, &Request::Resume(names))?;
+            print_line("the background download goes on");
+        }
+        ControlCommand::Stop => {
+            ask(folder, &Request::Stop)?;
+            print_line("samtis serve stops as soon as nothing uses the images");
         }
     }
     Ok(())

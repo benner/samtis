@@ -16,6 +16,7 @@ pub(crate) enum ImageState {
 pub(crate) struct ImageStatus {
     pub(crate) name: String,
     pub(crate) state: ImageState,
+    pub(crate) is_paused: bool,
     pub(crate) size: u64,
     pub(crate) bytes_here: u64,
     pub(crate) bytes_saved: u64,
@@ -41,12 +42,14 @@ impl ImageStatus {
             ImageState::NoConnection => ", no connection",
             ImageState::DiskFailed => ", cannot save data",
         };
+        let is_waiting = self.is_paused && self.state != ImageState::Complete;
+        let paused = if is_waiting { ", paused" } else { "" };
         let unreadable = match self.unreadable_blocks {
             0 => String::new(),
             blocks => format!(", {blocks} unreadable blocks"),
         };
         let name = &self.name;
-        format!("{name}: {percent}% is here, {here:.1} of {size:.1} GiB{state}{unreadable}")
+        format!("{name}: {percent}% is here, {here:.1} of {size:.1} GiB{state}{paused}{unreadable}")
     }
 }
 
@@ -79,6 +82,7 @@ mod tests {
         ImageStatus {
             name: name.to_string(),
             state,
+            is_paused: false,
             size: 10 << 30,
             bytes_here,
             bytes_saved: 0,
@@ -99,11 +103,13 @@ mod tests {
             ],
         };
         status.images[2].unreadable_blocks = 3;
+        status.images[0].is_paused = true;
+        status.images[2].is_paused = true;
 
         let expected = [
             "C.img: 100% is here, 10.0 of 10.0 GiB, everything is saved",
             "D.img: 99% is here, 10.0 of 10.0 GiB",
-            "E.img: 50% is here, 5.0 of 10.0 GiB, no connection, 3 unreadable blocks",
+            "E.img: 50% is here, 5.0 of 10.0 GiB, no connection, paused, 3 unreadable blocks",
             "F.img: 0% is here, 0.0 of 10.0 GiB, cannot save data",
             "disk space is low, the background download waits",
             "2 MiB/s, about 2 h 8 min left",
