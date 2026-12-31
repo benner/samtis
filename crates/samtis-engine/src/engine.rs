@@ -5,6 +5,7 @@ use std::path::Path;
 use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::thread::{self, JoinHandle};
+use std::time::Duration;
 
 use samtis_core::{Block, Core, ImageId};
 use samtis_store::{DataFile, Folder, OpenError};
@@ -12,6 +13,7 @@ use samtis_store::{DataFile, Folder, OpenError};
 use crate::earlier_data::is_from;
 use crate::event_loop::{EventLoop, ImageState, Listener, SaveTask};
 use crate::message::Message;
+use crate::original::{Original, watch};
 use crate::source::{Answers, NamedSource, Source};
 use crate::worker;
 
@@ -66,6 +68,8 @@ impl OnLineLoss {
 pub struct Settings {
     pub on_line_loss: OnLineLoss,
     pub keep_free: u64,
+    pub accept_changed_files: bool,
+    pub pause_between_checks: Duration,
 }
 
 struct SharedImage {
@@ -78,6 +82,7 @@ pub struct Engine {
     messages: Sender<Message>,
     images: Vec<SharedImage>,
     threads: Mutex<Vec<JoinHandle<()>>>,
+    _watching: Sender<()>,
     _folder: Folder,
 }
 
@@ -92,6 +97,7 @@ impl Engine {
         let (messages, waiting) = channel();
         let (mut images, mut states) = (Vec::new(), Vec::new());
         let (mut saved, mut workers) = (Vec::new(), Vec::new());
+        let mut originals = Vec::new();
         for (position, NamedSource { name, source }) in sources.into_iter().enumerate() {
             let image = ImageId(position);
             let source: Arc<dyn Source> = source.into();
@@ -103,12 +109,20 @@ impl Engine {
             };
             let connected = source
                 .state()
-                .and_then(|state| Ok((state.size, source.connect(answers)?)));
-            let (size, line) = connected.map_err(|error| StartError::Source {
+                .and_then(|state| Ok((state, source.connect(answers)?)));
+            let (state, line) = connected.map_err(|error| StartError::Source {
                 address: address.clone(),
                 error,
             })?;
-            let files = folder.open_image(&name, &address, size);
+            let size = state.size;
+            let files = match folder.open_image(&name, &address, state) {
+                Err(OpenError::Changed { before, .. })
+                    if settings.accept_changed_files && before.size == size =>
+                {
+                    folder.open_image(&name, &address, before)
+                }
+                files => files,
+            };
             let files = files.map_err(StartError::Store)?;
             let numbers: Vec<u64> = files.map.blocks().collect();
             let read = |start, bytes: &mut [u8]| files.data.read(start, bytes);
@@ -130,13 +144,22 @@ impl Engine {
                     Ok(Message::Written(Block { image, number }))
                 },
             );
+            let is_complete = map.missing_blocks() == 0;
+            let original = Arc::new(Original::new(source.clone(), state, is_complete));
+            originals.push(original.clone());
+            let (checked, changes) = (original.clone(), messages.clone());
             let synced = data.clone();
             let (saver, saving) = worker::start(messages.clone(), image, move |task| match task {
                 SaveTask::Sync => synced.sync().map(|()| Message::Synced(image)),
                 SaveTask::AddToMap(numbers) => {
                     map.add(&numbers)?;
                     if map.missing_blocks() == 0 {
-                        final_name.give_to(&synced)?;
+                        if let Some(change) = checked.change_now() {
+                            let _ = changes.send(Message::Changed { image, change });
+                        } else {
+                            final_name.give_to(&synced)?;
+                            checked.completed();
+                        }
                     }
                     Ok(Message::AddedToMap(image))
                 }
@@ -156,7 +179,7 @@ impl Engine {
                 failure: failure.clone(),
             });
             states.push(ImageState {
-                source,
+                original,
                 size,
                 line: Some(line),
                 line_number: 0,
@@ -173,12 +196,23 @@ impl Engine {
             free.is_ok_and(|free| free < settings.keep_free)
         });
         let mut event_loop = EventLoop::new(core, states, space_is_low, messages.clone(), listener);
+        let (watching, stopped) = channel();
+        let changes = messages.clone();
+        thread::spawn(move || {
+            watch(
+                &originals,
+                settings.pause_between_checks,
+                &changes,
+                &stopped,
+            );
+        });
         let mut threads = vec![thread::spawn(move || event_loop.run(&waiting))];
         threads.extend(workers);
         Ok(Self {
             messages,
             images,
             threads: Mutex::new(threads),
+            _watching: watching,
             _folder: folder,
         })
     }
@@ -263,7 +297,7 @@ mod tests {
         }
 
         fn state(&self) -> io::Result<FileState> {
-            Ok(5.into())
+            Ok(Line::state(self))
         }
 
         fn connect(&self, _: Answers) -> io::Result<Box<dyn Line>> {
@@ -272,6 +306,10 @@ mod tests {
     }
 
     impl Line for NeverAnswers {
+        fn state(&self) -> FileState {
+            5.into()
+        }
+
         fn request(&mut self, _: u64) {}
     }
 
@@ -313,6 +351,8 @@ mod tests {
         let settings = Settings {
             on_line_loss: OnLineLoss::Fail,
             keep_free: 0,
+            accept_changed_files: false,
+            pause_between_checks: Duration::from_secs(60),
         };
         let engine = Engine::start(&path, sources, settings, Box::new(|_, _| {})).unwrap();
         let (fails, works) = (ImageId(0), ImageId(1));
@@ -333,9 +373,15 @@ mod tests {
 
         std::fs::remove_dir_all(&path).unwrap();
         for result in [waiting, later] {
-            assert_eq!(result.unwrap_err().to_string(), "the disk is full");
+            assert_eq!(
+                result.unwrap_err().to_string(),
+                "cannot save data: the disk is full"
+            );
         }
-        assert_eq!(engine.failure(fails), Some("the disk is full"));
+        assert_eq!(
+            engine.failure(fails),
+            Some("cannot save data: the disk is full")
+        );
         assert_eq!(engine.failure(works), None);
         assert_eq!(other.unwrap(), b"works");
         engine.stop();

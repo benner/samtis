@@ -19,6 +19,8 @@ use crate::{Access, Mount};
 const SETTINGS: Settings = Settings {
     on_line_loss: OnLineLoss::Fail,
     keep_free: 0,
+    accept_changed_files: false,
+    pause_between_checks: Duration::from_secs(60),
 };
 
 struct TestFolder(PathBuf);
@@ -118,6 +120,10 @@ struct HeldBackLine {
 }
 
 impl Line for HeldBackLine {
+    fn state(&self) -> FileState {
+        HELD_BACK_SIZE.into()
+    }
+
     fn request(&mut self, block: u64) {
         if block < 8 {
             self.answers.answer(block, Ok(vec![1; BLOCK_SIZE as usize]));

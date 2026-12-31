@@ -36,6 +36,10 @@ pub(crate) enum Message {
     Written(Block),
     Synced(ImageId),
     AddedToMap(ImageId),
+    Changed {
+        image: ImageId,
+        change: String,
+    },
     DiskFailed {
         image: ImageId,
         error: io::Error,

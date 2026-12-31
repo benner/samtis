@@ -30,7 +30,9 @@ impl TestFolder {
 
     fn serve(&self) -> Program {
         let image = self.0.join("disk.img");
-        fs::write(&image, vec![7; 200_000]).unwrap();
+        if !image.exists() {
+            fs::write(&image, vec![7; 200_000]).unwrap();
+        }
         let mut command = Command::new(PROGRAM);
         command.args(["serve", "--keep-free", "0", "--folder"]);
         command.arg(self.images());

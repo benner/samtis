@@ -6,7 +6,7 @@ use std::path::Path;
 
 use samtis_core::BLOCK_SIZE;
 
-use crate::OpenError;
+use crate::{FileState, OpenError};
 
 const PAGE_SIZE: usize = 4096;
 const BITS_PER_BYTE: u64 = u8::BITS as u64;
@@ -23,12 +23,12 @@ impl BlockMap {
     pub(crate) fn create(
         path: &Path,
         source: &str,
-        size: u64,
+        state: FileState,
         folder: &File,
     ) -> Result<Self, OpenError> {
-        let block_count = size.div_ceil(BLOCK_SIZE);
+        let block_count = state.size.div_ceil(BLOCK_SIZE);
         let bits = vec![0; bytes_for(block_count)];
-        let mut content = header(source, size)?;
+        let mut content = header(source, state)?;
         content.extend(&bits);
         let new_path = path.with_added_extension("new");
         let mut options = OpenOptions::new();
@@ -51,22 +51,25 @@ impl BlockMap {
         })
     }
 
-    pub(crate) fn image_of(path: &Path) -> Result<(String, u64), OpenError> {
+    pub(crate) fn image_of(path: &Path) -> Result<(String, FileState), OpenError> {
         let content = fs::read(path).map_err(OpenError::at(path))?;
-        let header = String::from_utf8_lossy(content.get(..PAGE_SIZE).unwrap_or_default());
-        let value = |name| header.lines().find_map(|line| line.strip_prefix(name));
-        let size = value("image size ").and_then(|size| size.parse().ok());
-        let source = value("source ").map(str::to_string);
-        source
-            .zip(size)
-            .ok_or_else(|| OpenError::NotAMap(path.to_path_buf()))
+        image_in(&content).ok_or_else(|| OpenError::NotAMap(path.to_path_buf()))
     }
 
-    pub(crate) fn open(path: &Path, source: &str, size: u64) -> Result<Self, OpenError> {
+    pub(crate) fn open(path: &Path, source: &str, state: FileState) -> Result<Self, OpenError> {
         let file = OpenOptions::new().read(true).write(true).open(path);
         let file = file.map_err(OpenError::at(path))?;
         let content = fs::read(path).map_err(OpenError::at(path))?;
-        let expected_header = header(source, size)?;
+        let before = image_in(&content).filter(|(found, _)| found == source);
+        let before = before.map_or(state, |(_, before)| before);
+        if before.is_changed_to(state) {
+            return Err(OpenError::Changed {
+                path: path.to_path_buf(),
+                before,
+                now: state,
+            });
+        }
+        let expected_header = header(source, before)?;
         if let Some(header) = content.get(..PAGE_SIZE)
             && header != expected_header
         {
@@ -77,7 +80,7 @@ impl BlockMap {
                 expected,
             });
         }
-        let block_count = size.div_ceil(BLOCK_SIZE);
+        let block_count = state.size.div_ceil(BLOCK_SIZE);
         let expected = PAGE_SIZE + bytes_for(block_count);
         if content.len() != expected {
             return Err(OpenError::WrongLength {
@@ -126,9 +129,20 @@ impl BlockMap {
     }
 }
 
-fn header(source: &str, size: u64) -> Result<Vec<u8>, OpenError> {
+fn image_in(content: &[u8]) -> Option<(String, FileState)> {
+    let header = String::from_utf8_lossy(content.get(..PAGE_SIZE)?);
+    let value = |name| header.lines().find_map(|line| line.strip_prefix(name));
+    let size = value("image size ")?.parse().ok()?;
+    let modified = value("modified ").and_then(|time| time.parse().ok());
+    Some((value("source ")?.to_string(), FileState { size, modified }))
+}
+
+fn header(source: &str, state: FileState) -> Result<Vec<u8>, OpenError> {
+    let size = state.size;
+    let modified = state.modified;
+    let modified = modified.map_or_else(String::new, |time| format!("modified {time}\n"));
     let text = format!(
-        "samtis map\nversion 1\nblock size {BLOCK_SIZE}\nimage size {size}\nsource {source}\n"
+        "samtis map\nversion 1\nblock size {BLOCK_SIZE}\nimage size {size}\nsource {source}\n{modified}"
     );
     let mut page = text.into_bytes();
     if page.len() > PAGE_SIZE {

@@ -3,6 +3,8 @@ use std::fmt::{self, Display, Formatter};
 use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
 
+use crate::FileState;
+
 #[derive(Debug)]
 pub enum OpenError {
     NotLocked {
@@ -22,6 +24,11 @@ pub enum OpenError {
         path: PathBuf,
         found: u64,
         expected: u64,
+    },
+    Changed {
+        path: PathBuf,
+        before: FileState,
+        now: FileState,
     },
     OtherImage {
         path: PathBuf,
@@ -77,6 +84,11 @@ impl Display for OpenError {
             } => write!(
                 formatter,
                 "{path:?} has {found} bytes instead of {expected}"
+            ),
+            Self::Changed { path, before, now } => write!(
+                formatter,
+                "the original was changed: now {now}, but {path:?} was started with {before}; \
+                 use a new folder, or --accept-changed-files if only the time is different"
             ),
             Self::OtherImage {
                 path,

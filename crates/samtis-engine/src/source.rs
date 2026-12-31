@@ -16,6 +16,7 @@ pub trait Source: Send + Sync + 'static {
 }
 
 pub trait Line: Send {
+    fn state(&self) -> FileState;
     fn request(&mut self, block: u64);
 }
 

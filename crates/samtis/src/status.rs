@@ -10,6 +10,7 @@ pub(crate) enum ImageState {
     Incomplete,
     NoConnection,
     DiskFailed,
+    OriginalChanged,
 }
 
 #[derive(Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -41,6 +42,7 @@ impl ImageStatus {
             ImageState::Incomplete => "",
             ImageState::NoConnection => ", no connection",
             ImageState::DiskFailed => ", cannot save data",
+            ImageState::OriginalChanged => ", the original was changed",
         };
         let is_waiting = self.is_paused && self.state != ImageState::Complete;
         let paused = if is_waiting { ", paused" } else { "" };
@@ -100,6 +102,7 @@ mod tests {
                 image("D.img", ImageState::Incomplete, (10 << 30) - 1),
                 image("E.img", ImageState::NoConnection, 5 << 30),
                 image("F.img", ImageState::DiskFailed, 0),
+                image("G.img", ImageState::OriginalChanged, 10 << 30),
             ],
         };
         status.images[2].unreadable_blocks = 3;
@@ -111,6 +114,7 @@ mod tests {
             "D.img: 99% is here, 10.0 of 10.0 GiB",
             "E.img: 50% is here, 5.0 of 10.0 GiB, no connection, paused, 3 unreadable blocks",
             "F.img: 0% is here, 0.0 of 10.0 GiB, cannot save data",
+            "G.img: 100% is here, 10.0 of 10.0 GiB, the original was changed",
             "disk space is low, the background download waits",
             "2 MiB/s, about 2 h 8 min left",
         ];

@@ -12,6 +12,7 @@ mod verify;
 use std::error::Error;
 use std::io::{self, Write};
 use std::process::ExitCode;
+use std::time::Duration;
 
 use clap::Parser;
 use samtis_engine::Settings;
@@ -19,6 +20,7 @@ use samtis_mount::Access;
 
 use crate::arguments::{Arguments, Command};
 
+const PAUSE_BETWEEN_CHECKS: Duration = Duration::from_secs(60);
 const GIBIBYTE: u64 = 1024 * 1024 * 1024;
 
 fn main() -> ExitCode {
@@ -39,6 +41,7 @@ fn run(command: Command) -> Result<(), Box<dyn Error>> {
             allow_root,
             on_line_loss,
             keep_free,
+            accept_changed_files,
             ssh_config,
             list,
             addresses,
@@ -52,6 +55,8 @@ fn run(command: Command) -> Result<(), Box<dyn Error>> {
             let settings = Settings {
                 on_line_loss: on_line_loss.into(),
                 keep_free: u64::from(keep_free) * GIBIBYTE,
+                accept_changed_files,
+                pause_between_checks: PAUSE_BETWEEN_CHECKS,
             };
             serve::serve(
                 &folder,

@@ -1,7 +1,8 @@
 use std::env;
-use std::fs;
+use std::fs::{self, File};
 use std::path::{Path, PathBuf};
 use std::process::{self, Command, Output};
+use std::time::UNIX_EPOCH;
 
 const PROGRAM: &str = env!("CARGO_BIN_EXE_samtis");
 const BLOCK_SIZE: usize = 65536;
@@ -94,6 +95,13 @@ fn front_part_of_an_image_is_taken_over() {
     let again = folder.error(&copy);
     let expected = "samtis: disk.img: the folder already has data of it, nothing was imported\n";
     assert_eq!(again, expected);
+    let original = File::options()
+        .write(true)
+        .open(folder.0.join("disk.img"))
+        .unwrap();
+    original.set_modified(UNIX_EPOCH).unwrap();
+    let changed = folder.error(&copy);
+    assert!(changed.contains("the original was changed"), "{changed}");
 }
 
 #[test]

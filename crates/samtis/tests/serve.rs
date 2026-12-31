@@ -6,7 +6,7 @@ use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
 use std::process::{self, Child, Command, Output, Stdio};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, UNIX_EPOCH};
 
 const PROGRAM: &str = env!("CARGO_BIN_EXE_samtis");
 
@@ -467,6 +467,33 @@ fn failed_disk_stops_only_its_image() {
     assert_eq!(code, Some(1));
     assert_eq!(errors, format!("samtis: {expected}"));
     assert_eq!(fs::read_dir(mount).unwrap().count(), 0);
+}
+
+#[test]
+fn changed_original_is_used_only_when_that_is_accepted() {
+    let folder = TestFolder::new("changed");
+    let (address, content) = folder.image("disk.img", 200_000);
+    let mount = folder.images().join("mount");
+    let mut program = Program::start(&mut folder.command(&[&address]), mount.clone());
+    program.wait_for("everything is saved");
+    program.stop("-INT");
+    let original = File::options()
+        .write(true)
+        .open(folder.0.join("disk.img"))
+        .unwrap();
+    original.set_modified(UNIX_EPOCH).unwrap();
+
+    let refused = folder.error(&[&address]);
+    let mut command = folder.command(&["--accept-changed-files", &address]);
+    let mut program = Program::start(&mut command, mount);
+    program.wait_for("disk.img: 100% is here");
+    let accepted = fs::read(folder.mounted("disk.img")).unwrap();
+
+    let expected = "the original was changed: now 200000 bytes from 1970-01-01 00:00:00 UTC, but ";
+    assert!(refused.contains(expected), "{refused}");
+    assert!(refused.contains("--accept-changed-files"), "{refused}");
+    assert!(accepted == content);
+    assert_eq!(program.stop("-INT"), (Some(0), String::new()));
 }
 
 #[test]

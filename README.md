@@ -188,6 +188,17 @@ This proves that every byte is right only when the expected value was made from
 the original, for example with `sha256sum` on the server, or with
 `Get-FileHash` on Windows.
 
+### When the original changes
+
+SAMTIS compares the size and the time of the last change: at the start, after
+every lost line, once a minute and before a file gets its final name. A change
+that keeps both is not noticed, so it is best when nobody writes to the image.
+
+Sometimes only the time is different, for example after the image was moved to
+another disk. When you are sure that it is the same image, start with
+`--accept-changed-files` to go on with the saved data. It is needed at every
+start with that folder.
+
 ## Open the partitions inside
 
 This needs root, and root may not read the images by default. Add the line
@@ -220,9 +231,12 @@ sudo losetup --detach /dev/loop0
   reason is at the end of the line. The message is about all files of that
   server.
 - `disk_C.img: cannot be opened, next try in 8 s`: the server answers, but this
-  file is gone, not readable or has another size. The other files go on.
+  file is gone or not readable. The other files go on.
 - `the source does not deliver the data at byte ...`: reads of that place fail.
   The block is tried once more at the end.
+- `the original was changed`: somebody wrote to the remote file, so parts of the
+  old and the new version could mix. SAMTIS stops with this image, the others go
+  on. Use a new folder to start with the new version.
 - `cannot save data`: the local disk is full or broken. Make space and start
   again.
 - `disk space is low, the background download waits`: less than 40 GiB are free.
@@ -267,8 +281,6 @@ lost: move that file away and start again.
 
 ## What it cannot do yet
 
-- Notice that somebody changed the remote file. Use it only for images that
-  nobody writes to.
 - Read a disk like `/dev/sda` over sftp, only files
 - Join split images (`disk.001`, `disk.002`)
 - Download over https

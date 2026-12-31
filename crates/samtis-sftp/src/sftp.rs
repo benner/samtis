@@ -1,8 +1,9 @@
 use std::io;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
-use samtis_engine::{Answers, FileState, FirstSize, Line, Source};
+use samtis_engine::{Answers, FileState, Line, Source};
 
 use crate::address::Address;
 use crate::connection::{Connection, OpenedFile};
@@ -39,7 +40,7 @@ impl Servers {
             path,
             name,
             opened: Mutex::default(),
-            first_size: FirstSize::default(),
+            was_connected: AtomicBool::new(false),
             suspicion: Suspicion::default(),
         })
     }
@@ -50,8 +51,8 @@ pub struct Sftp {
     pub(crate) server: Arc<Server>,
     path: String,
     name: String,
-    opened: Mutex<Option<OpenedFile>>,
-    first_size: FirstSize,
+    pub(crate) opened: Mutex<Option<OpenedFile>>,
+    pub(crate) was_connected: AtomicBool,
     pub(crate) suspicion: Suspicion,
 }
 
@@ -61,9 +62,7 @@ impl Sftp {
     }
 
     fn open_on(&self, connection: &Arc<Connection>) -> io::Result<OpenedFile> {
-        let file = connection.open_file(&self.path)?;
-        self.first_size.check(file.state().size)?;
-        Ok(file)
+        connection.open_file(&self.path)
     }
 
     fn take_opened(&self) -> Option<OpenedFile> {
@@ -84,12 +83,15 @@ impl Source for Sftp {
     fn state(&self) -> io::Result<FileState> {
         let file = self.open_on(&self.server.connection()?)?;
         let state = file.state();
-        let opened = self.opened.lock();
-        *opened.unwrap_or_else(PoisonError::into_inner) = Some(file);
+        if !self.was_connected.load(Ordering::SeqCst) {
+            let opened = self.opened.lock();
+            *opened.unwrap_or_else(PoisonError::into_inner) = Some(file);
+        }
         Ok(state)
     }
 
     fn connect(&self, answers: Answers) -> io::Result<Box<dyn Line>> {
+        self.was_connected.store(true, Ordering::SeqCst);
         let file = match self.take_opened() {
             Some(file) => file,
             None => {

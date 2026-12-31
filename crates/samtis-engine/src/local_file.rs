@@ -9,12 +9,10 @@ use std::thread;
 use samtis_core::BLOCK_SIZE;
 use samtis_store::FileState;
 
-use crate::first_size::FirstSize;
 use crate::source::{Answers, Line, Source};
 
 pub struct LocalFile {
     path: String,
-    first_size: FirstSize,
 }
 
 impl LocalFile {
@@ -28,8 +26,7 @@ impl LocalFile {
             return Err(io::Error::new(ErrorKind::InvalidInput, error));
         }
         File::open(&path)?;
-        let first_size = FirstSize::default();
-        Ok(Self { path, first_size })
+        Ok(Self { path })
     }
 }
 
@@ -39,14 +36,13 @@ impl Source for LocalFile {
     }
 
     fn state(&self) -> io::Result<FileState> {
-        let state = state_of(&mut File::open(&self.path)?)?;
-        self.first_size.check(state.size)?;
-        Ok(state)
+        state_of(&mut File::open(&self.path)?)
     }
 
     fn connect(&self, answers: Answers) -> io::Result<Box<dyn Line>> {
-        let file = File::open(&self.path)?;
-        let size = self.state()?.size;
+        let mut file = File::open(&self.path)?;
+        let state = state_of(&mut file)?;
+        let size = state.size;
         let (requests, waiting) = channel();
         let line = Arc::new(());
         let is_wanted = Arc::downgrade(&line);
@@ -57,6 +53,7 @@ impl Source for LocalFile {
         });
         Ok(Box::new(LocalLine {
             requests,
+            state,
             _line: line,
         }))
     }
@@ -71,10 +68,15 @@ fn state_of(file: &mut File) -> io::Result<FileState> {
 
 struct LocalLine {
     requests: Sender<u64>,
+    state: FileState,
     _line: Arc<()>,
 }
 
 impl Line for LocalLine {
+    fn state(&self) -> FileState {
+        self.state
+    }
+
     fn request(&mut self, block: u64) {
         let _ = self.requests.send(block);
     }

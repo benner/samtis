@@ -30,6 +30,8 @@ const MOMENT: Duration = Duration::from_millis(100);
 const SETTINGS: Settings = Settings {
     on_line_loss: OnLineLoss::Fail,
     keep_free: 0,
+    accept_changed_files: false,
+    pause_between_checks: Duration::from_secs(60),
 };
 const PATIENCE: Duration = Duration::from_secs(10);
 const REGULAR_FILE: u32 = 0o100_644;
@@ -1064,20 +1066,40 @@ fn state_has_the_size_and_the_time_of_the_last_change() {
 }
 
 #[test]
-fn file_with_another_size_is_refused_at_a_reconnect() {
-    let server = SshServer::start("other-size");
+fn changed_file_is_not_used_after_a_reconnect() {
+    let server = SshServer::start("changed");
+    let list = server.folder.0.join("processes");
     let path = server.folder.0.join("disk.img");
     fs::write(&path, content(3 * BLOCK_SIZE)).unwrap();
-    let source = server.source("disk.img");
-    assert_eq!(source.state().unwrap().size, 3 * BLOCK_SIZE);
+    let mut source = server.source("disk.img");
+    list_processes(server_of(&mut source), &list);
+    let engine = server.folder.engine(source);
+    let first = engine.read(IMAGE, 0, 100).unwrap();
 
     fs::write(&path, content(100)).unwrap();
-    let error = source.state().unwrap_err();
-    fs::write(&path, content(3 * BLOCK_SIZE)).unwrap();
+    kill_last_of(&list);
+    let missing = engine.read(IMAGE, 2 * BLOCK_SIZE, 100).unwrap_err();
+    let saved = engine.read(IMAGE, 0, 100).unwrap();
 
-    let expected = "it has 100 bytes now, but had 196608 bytes at the start";
-    assert_eq!(error.to_string(), expected);
-    assert_eq!(source.state().unwrap().size, 3 * BLOCK_SIZE);
+    let expected = "the original was changed: now 100 bytes";
+    assert!(missing.to_string().starts_with(expected), "{missing}");
+    assert!(first == saved);
+}
+
+#[test]
+fn later_look_at_the_state_does_not_keep_the_file_open() {
+    let server = SshServer::start("look");
+    fs::write(server.folder.0.join("disk.img"), content(5)).unwrap();
+    let source = server.source("disk.img");
+    let is_kept = || source.opened.lock().unwrap().is_some();
+
+    source.state().unwrap();
+    let at_the_start = is_kept();
+    source.opened.lock().unwrap().take();
+    source.was_connected.store(true, Ordering::SeqCst);
+    source.state().unwrap();
+
+    assert!(at_the_start && !is_kept());
 }
 
 #[test]

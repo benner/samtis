@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use rustix::fs::statvfs;
 use samtis_core::BLOCK_SIZE;
-use samtis_store::{Folder, ImageFiles, OpenError};
+use samtis_store::{FileState, Folder, ImageFiles, OpenError};
 
 const NAME: &str = "foo.img";
 const SOURCE: &str = "sftp://server/data/foo.img";
@@ -363,10 +363,35 @@ fn map_of_another_image_is_refused() {
     let size = refused(SOURCE, SIZE + 1);
     let source = refused("sftp://other/foo.img", SIZE);
 
-    let expected = "it says \"image size 655365\", expected is \"image size 655366\"";
-    assert!(size.contains(expected), "{size}");
+    let expected = "the original was changed: now 655366 bytes, but ";
+    assert!(size.starts_with(expected), "{size}");
+    assert!(size.contains("was started with 655365 bytes;"), "{size}");
     let expected = "it says \"source sftp://server/data/foo.img\", expected is \"source sftp://other/foo.img\"";
     assert!(source.contains(expected), "{source}");
+}
+
+#[test]
+fn time_of_the_original_is_compared_only_when_the_map_has_it() {
+    let folder = TestFolder::new("time");
+    let open = |name: &str, modified| {
+        let state = FileState {
+            size: SIZE,
+            modified,
+        };
+        let opened = Folder::open(&folder.0)
+            .unwrap()
+            .open_image(name, SOURCE, state);
+        opened.map(drop).map_err(|error| error.to_string())
+    };
+
+    let without_time = [None, Some(1), Some(2)].map(|time| open("old.img", time));
+    let with_time = [Some(1), None, Some(1)].map(|time| open("new.img", time));
+    let changed = open("new.img", Some(2)).unwrap_err();
+
+    assert_eq!(without_time, [Ok(()), Ok(()), Ok(())]);
+    assert_eq!(with_time, [Ok(()), Ok(()), Ok(())]);
+    let expected = "now 655365 bytes from 1970-01-01 00:00:02 UTC, but ";
+    assert!(changed.contains(expected), "{changed}");
 }
 
 #[test]

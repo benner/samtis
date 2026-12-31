@@ -22,7 +22,8 @@ struct RemoteFile {
 
 impl RemoteFile {
     fn length_of(&self, block: u64) -> u64 {
-        BLOCK_SIZE.min(self.state.size - block * BLOCK_SIZE)
+        let start = block * BLOCK_SIZE;
+        BLOCK_SIZE.min(self.state.size.saturating_sub(start))
     }
 
     fn read_rest(&self, number: u32, block: u64, here: u64) -> Vec<u8> {
@@ -292,10 +293,6 @@ pub(crate) struct OpenedFile {
 }
 
 impl OpenedFile {
-    pub(crate) fn state(&self) -> FileState {
-        self.remote.state
-    }
-
     pub(crate) fn start(&self, answers: Answers, suspicion: Suspicion) {
         let mut state = self.connection.state.get();
         if state.has_ended {
@@ -315,6 +312,10 @@ impl OpenedFile {
 }
 
 impl Line for OpenedFile {
+    fn state(&self) -> FileState {
+        self.remote.state
+    }
+
     fn request(&mut self, block: u64) {
         let mut state = self.connection.state.get();
         let (file, bytes) = (self.number, Vec::new());

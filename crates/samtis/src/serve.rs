@@ -111,7 +111,7 @@ pub(crate) fn serve(
     engine.stop();
     let failures = engine.images().filter_map(|image| {
         let failure = engine.failure(image.id)?;
-        Some(report.get().failed_disk(image.id, failure))
+        Some(report.get().failed_image(image.id, failure))
     });
     let has_crashed = matches!(end, Notice::EngineStopped);
     let crash = has_crashed.then_some("stopped because of an internal error".to_string());

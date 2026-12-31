@@ -12,7 +12,9 @@ use std::thread;
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use crate::earlier_data::is_from;
-use crate::{Answers, Engine, Line, LocalFile, NamedSource, OnLineLoss, Settings, Source};
+use crate::{
+    Answers, Engine, Line, LocalFile, NamedSource, OnLineLoss, Settings, Source, StartError,
+};
 use samtis_core::{BLOCK_SIZE, Event, EventKind, ImageId};
 use samtis_store::{FileState, Folder};
 
@@ -20,6 +22,8 @@ const IMAGE: ImageId = ImageId(0);
 const SETTINGS: Settings = Settings {
     on_line_loss: OnLineLoss::Fail,
     keep_free: 0,
+    accept_changed_files: false,
+    pause_between_checks: Duration::from_secs(60),
 };
 const PATIENCE: Duration = Duration::from_secs(20);
 
@@ -124,6 +128,7 @@ struct Shared {
     refused_connects: u32,
     lines_lost_while_connecting: u32,
     lines: Vec<Answers>,
+    modified: u64,
 }
 
 #[derive(Clone)]
@@ -142,6 +147,7 @@ impl TestSource {
                 refused_connects: 0,
                 lines_lost_while_connecting: 0,
                 lines: Vec::new(),
+                modified: 1_000,
             })),
         }
     }
@@ -173,7 +179,10 @@ impl Source for TestSource {
     }
 
     fn state(&self) -> io::Result<FileState> {
-        Ok((self.bytes.len() as u64).into())
+        Ok(FileState {
+            size: self.bytes.len() as u64,
+            modified: Some(self.shared.lock().unwrap().modified),
+        })
     }
 
     fn connect(&self, answers: Answers) -> io::Result<Box<dyn Line>> {
@@ -199,6 +208,10 @@ struct TestLine {
 }
 
 impl Line for TestLine {
+    fn state(&self) -> FileState {
+        self.source.state().unwrap()
+    }
+
     fn request(&mut self, block: u64) {
         let mut shared = self.source.shared.lock().unwrap();
         shared.requested.push(block);
@@ -468,7 +481,7 @@ fn events_come_with_the_reason() {
 }
 
 #[test]
-fn local_file_with_another_size_is_refused_at_a_reconnect() {
+fn line_of_a_local_file_tells_the_state_at_its_start() {
     let folder = TestFolder::new("other-size");
     let source = LocalFile::new(&folder.write("disk", &[1; 5])).unwrap();
     assert_eq!(source.state().unwrap().size, 5);
@@ -480,10 +493,10 @@ fn local_file_with_another_size_is_refused_at_a_reconnect() {
     };
 
     folder.write("disk", &[1; 6]);
-    let error = source.connect(answers).err().unwrap();
+    let line = source.connect(answers).unwrap();
+    folder.write("disk", &[1; 7]);
 
-    let expected = "it has 6 bytes now, but had 5 bytes at the start";
-    assert_eq!(error.to_string(), expected);
+    assert_eq!(line.state().size, 6);
 }
 
 #[test]
@@ -562,6 +575,158 @@ fn state_of_a_local_file_has_the_time_of_the_last_change() {
 
     let modified = Some(1_234_567);
     assert_eq!(state, FileState { size: 5, modified });
+}
+
+struct ChangingFile {
+    folder: TestFolder,
+    path: PathBuf,
+}
+
+impl ChangingFile {
+    fn new(test: &str, blocks: u64) -> Self {
+        let folder = TestFolder::new(test);
+        fs::create_dir_all(&folder.0).unwrap();
+        let path = folder.0.join("original");
+        fs::write(&path, vec![7; (blocks * BLOCK_SIZE) as usize]).unwrap();
+        let file = Self { folder, path };
+        file.change(1_000);
+        file
+    }
+
+    fn change(&self, modified: u64) {
+        let file = fs::File::options().write(true).open(&self.path).unwrap();
+        file.set_modified(UNIX_EPOCH + Duration::from_secs(modified))
+            .unwrap();
+    }
+
+    fn start(&self, settings: Settings) -> Result<(Engine, Receiver<Event>), StartError> {
+        let source = NamedSource {
+            name: "disk.img".to_string(),
+            source: Box::new(LocalFile::new(&self.path).unwrap()),
+        };
+        let (events, received) = channel();
+        let listener = move |event: Event, _: Option<&str>| {
+            let _ = events.send(event);
+        };
+        let images = self.folder.images();
+        let engine = Engine::start(&images, vec![source], settings, Box::new(listener))?;
+        Ok((engine, received))
+    }
+
+    fn exists(&self, name: &str) -> bool {
+        self.folder.images().join("data").join(name).exists()
+    }
+}
+
+fn wait_until(events: &Receiver<Event>, is_wanted: impl Fn(EventKind) -> bool) {
+    while !is_wanted(events.recv_timeout(PATIENCE).unwrap().kind) {}
+}
+
+fn has_failed(event: EventKind) -> bool {
+    matches!(event, EventKind::ImageFailed { .. })
+}
+
+fn is_saved(event: EventKind) -> bool {
+    matches!(event, EventKind::SaveFinished { .. })
+}
+
+const CHANGE: &str = "the original was changed: now 196608 bytes from 1970-01-01 00:33:20 UTC, \
+                      before 196608 bytes from 1970-01-01 00:16:40 UTC";
+
+#[test]
+fn change_during_the_download_stops_the_image_and_saved_data_can_be_read() {
+    let file = ChangingFile::new("changed", 3);
+    let settings = Settings {
+        pause_between_checks: Duration::from_millis(20),
+        ..SETTINGS
+    };
+    let (engine, events) = file.start(settings).unwrap();
+    engine.read(IMAGE, 0, 1).unwrap();
+    wait_until(&events, is_saved);
+
+    file.change(2_000);
+    wait_until(&events, has_failed);
+
+    assert_eq!(engine.read(IMAGE, 5, 2).unwrap(), [7, 7]);
+    let missing = engine.read(IMAGE, BLOCK_SIZE, 1).unwrap_err();
+    assert_eq!(missing.to_string(), CHANGE);
+    assert_eq!(engine.failure(IMAGE), Some(CHANGE));
+}
+
+#[test]
+fn change_during_a_lost_line_is_noticed_at_the_reconnect() {
+    let folder = TestFolder::new("reconnect");
+    let source = TestSource::new(3, Behavior::Works);
+    let (engine, _events) = folder.start(source.named());
+    let first = engine.read(IMAGE, 0, 5).unwrap();
+
+    source.shared.lock().unwrap().modified = 2_000;
+    source.set(Behavior::LosesTheLine);
+    let missing = engine.read(IMAGE, BLOCK_SIZE, 1).unwrap_err();
+
+    assert_eq!(missing.to_string(), CHANGE);
+    assert_eq!(source.requested(), [0, 1]);
+    assert!(engine.read(IMAGE, 0, 5).unwrap() == first);
+}
+
+#[test]
+fn change_before_the_last_block_is_saved_costs_the_final_name() {
+    let file = ChangingFile::new("late-change", 3);
+    let (engine, events) = file.start(SETTINGS).unwrap();
+
+    file.change(2_000);
+    engine.read(IMAGE, 0, u64::MAX).unwrap();
+    wait_until(&events, has_failed);
+    engine.stop();
+
+    assert_eq!(engine.failure(IMAGE), Some(CHANGE));
+    assert!(file.exists("disk.img.partial") && !file.exists("disk.img"));
+}
+
+#[test]
+fn change_of_a_finished_image_does_not_matter_until_the_next_start() {
+    let file = ChangingFile::new("finished", 3);
+    let settings = Settings {
+        pause_between_checks: Duration::from_millis(20),
+        ..SETTINGS
+    };
+    let (engine, events) = file.start(settings).unwrap();
+    engine.read(IMAGE, 0, u64::MAX).unwrap();
+    wait_until(&events, is_saved);
+    assert!(file.exists("disk.img"));
+
+    file.change(2_000);
+    thread::sleep(Duration::from_millis(200));
+
+    assert_eq!(engine.failure(IMAGE), None);
+}
+
+#[test]
+fn saved_data_of_a_changed_file_is_used_only_when_that_is_accepted() {
+    let file = ChangingFile::new("accept", 3);
+    let accept = Settings {
+        accept_changed_files: true,
+        ..SETTINGS
+    };
+    let (engine, events) = file.start(SETTINGS).unwrap();
+    engine.read(IMAGE, 0, 1).unwrap();
+    wait_until(&events, is_saved);
+    drop(engine);
+    file.change(2_000);
+
+    let refused = file.start(SETTINGS).err().unwrap().to_string();
+    let (engine, _) = file.start(accept).unwrap();
+    let blocks_at_start = engine.images().next().unwrap().blocks_at_start;
+    engine.read(IMAGE, 0, u64::MAX).unwrap();
+    drop(engine);
+    fs::write(&file.path, "new").unwrap();
+    let other_size = file.start(accept).err().unwrap().to_string();
+
+    let now = "the original was changed: now 196608 bytes from 1970-01-01 00:33:20 UTC, but ";
+    assert!(refused.starts_with(now), "{refused}");
+    assert!(refused.contains("was started with 196608 bytes from 1970-01-01 00:16:40 UTC"));
+    assert_eq!(blocks_at_start, 1);
+    assert!(other_size.starts_with("the original was changed: now 3 bytes"));
 }
 
 #[test]
@@ -699,6 +864,10 @@ fn other_disk_behind_the_same_name_is_refused() {
     let size = 20 * BLOCK_SIZE;
     let right = folder.write("right", &content(size, 1));
     let wrong = folder.write("wrong", &content(size, 2));
+    for path in [&right, &wrong] {
+        let file = fs::File::options().write(true).open(path).unwrap();
+        file.set_modified(UNIX_EPOCH).unwrap();
+    }
     let link = folder.0.join("by-id");
     symlink(&right, &link).unwrap();
     download_some_blocks(&folder, local("disk.img", &link));
