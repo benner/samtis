@@ -8,6 +8,7 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use rustix::process::{Resource, Rlimit, getrlimit, setrlimit};
 use samtis_core::Event;
 use samtis_engine::{Engine, OnLineLoss};
 use samtis_mount::{Access, Mount};
@@ -16,7 +17,7 @@ use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
 use signal_hook::iterator::Signals;
 
 use crate::report::Report;
-use crate::source::source;
+use crate::source::sources;
 
 const PAUSE_BETWEEN_UNMOUNTS: Duration = Duration::from_secs(1);
 const FORCED_STOP_TIME_LIMIT: Duration = Duration::from_secs(10);
@@ -52,13 +53,13 @@ pub(crate) fn serve(
     access: Access,
     on_line_loss: OnLineLoss,
     ssh_config: Option<&Path>,
+    list: Option<&Path>,
     addresses: &[String],
 ) -> Result<(), Box<dyn Error>> {
+    allow_many_open_files();
     let ssh_config = ssh_config.map(path::absolute).transpose()?;
     let mut servers = Servers::new(ssh_config);
-    let sources = addresses.iter();
-    let sources = sources.map(|address| source(address, &mut servers));
-    let sources = sources.collect::<Result<Vec<_>, _>>()?;
+    let sources = sources(list, addresses, &mut servers)?;
     let (notices, received) = channel();
     let at_mount = |error| format!("{}: {error}", mount.display());
     prepare_mount_folder(mount).map_err(at_mount)?;
@@ -103,6 +104,15 @@ pub(crate) fn serve(
     } else {
         Err(failures.join(", ").into())
     }
+}
+
+fn allow_many_open_files() {
+    let Rlimit { maximum, .. } = getrlimit(Resource::Nofile);
+    let highest = Rlimit {
+        current: maximum,
+        maximum,
+    };
+    let _ = setrlimit(Resource::Nofile, highest);
 }
 
 fn listen_to_signals(notices: Sender<Notice>) -> io::Result<()> {
