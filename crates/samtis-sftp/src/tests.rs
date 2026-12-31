@@ -20,6 +20,7 @@ use crate::messages::forward;
 use crate::protocol::{self, Answer, Request};
 use crate::server::Server;
 use crate::sftp::{Servers, Sftp};
+use crate::suspicion::Suspicion;
 
 const IMAGE: ImageId = ImageId(0);
 const OTHER_IMAGE: ImageId = ImageId(1);
@@ -378,6 +379,8 @@ enum Fault {
     EndBeforeTheStart,
     EndLater,
     Silence,
+    SilenceForTheBadFile,
+    SkipsTheBadFile,
     Slow,
 }
 
@@ -389,6 +392,8 @@ struct FakeServer {
     connections: Arc<AtomicU32>,
     connection: Arc<Mutex<Weak<Connection>>>,
     reads: Arc<AtomicU32>,
+    name: &'static str,
+    suspicion: Suspicion,
 }
 
 impl FakeServer {
@@ -400,6 +405,8 @@ impl FakeServer {
             connections: Arc::default(),
             connection: Arc::default(),
             reads: Arc::default(),
+            name: "file",
+            suspicion: Suspicion::default(),
         }
     }
 
@@ -431,7 +438,7 @@ impl FakeServer {
                 protocol::INIT => version(),
                 protocol::OPEN => {
                     let handle = Request::new(protocol::HANDLE).number(number);
-                    handle.text(b"file").into_bytes()
+                    handle.text(&request.text()?[1..]).into_bytes()
                 }
                 protocol::FILE_STATE => {
                     let mut state = state(self.content.len() as u64, REGULAR_FILE);
@@ -444,12 +451,19 @@ impl FakeServer {
                 protocol::CLOSE => status(number, 0),
                 _ => {
                     self.reads.fetch_add(1, Ordering::SeqCst);
-                    assert_eq!(request.text()?, b"file");
+                    let is_bad = request.text()? == b"bad";
                     let start = request.long_number()? as usize;
                     let length = request.number()? as usize;
                     match self.fault {
+                        Fault::SkipsTheBadFile if is_bad => continue,
+                        Fault::SilenceForTheBadFile if is_bad => loop {
+                            Answer::read(&mut stream)?;
+                        },
                         _ if !self.take_fault() => self.data(number, start, length),
-                        Fault::None | Fault::EndBeforeTheStart => self.data(number, start, length),
+                        Fault::None
+                        | Fault::EndBeforeTheStart
+                        | Fault::SilenceForTheBadFile
+                        | Fault::SkipsTheBadFile => self.data(number, start, length),
                         Fault::ShortAnswers => self.data(number, start, length.min(30_000)),
                         Fault::EmptyAnswer => self.data(number, start, 0),
                         Fault::BadAnswer => status(number, 4),
@@ -502,17 +516,21 @@ impl Source for FakeServer {
     fn connect(&self, answers: Answers) -> io::Result<Box<dyn Line>> {
         let mut shared = self.connection.lock().unwrap();
         let connection = match shared.upgrade() {
+            _ if self.suspicion.needs_own_connection() => self.open()?,
             Some(connection) if !connection.has_ended() => connection,
-            _ => self.open()?,
+            _ => {
+                let connection = self.open()?;
+                *shared = Arc::downgrade(&connection);
+                connection
+            }
         };
-        *shared = Arc::downgrade(&connection);
         drop(shared);
-        let file = connection.open_file("/disk.img")?;
+        let file = connection.open_file(&format!("/{}", self.name))?;
         assert_eq!(file.size(), self.size()?);
         if self.fault == Fault::EndBeforeTheStart {
             thread::sleep(MOMENT);
         }
-        file.start(answers);
+        file.start(answers, self.suspicion.clone());
         Ok(Box::new(file))
     }
 }
@@ -637,6 +655,59 @@ fn silent_connection_is_replaced_for_all_files() {
 
     assert_eq!(server.connections.load(Ordering::SeqCst), 2);
     assert!(waited < Duration::from_secs(22), "{waited:?}");
+}
+
+#[test]
+fn file_that_hangs_on_every_connection_does_not_stop_the_others() {
+    let folder = TestFolder::new("hangs");
+    let server = FakeServer::new(Fault::SilenceForTheBadFile, 0);
+    let bad = FakeServer {
+        name: "bad",
+        suspicion: Suspicion::default(),
+        ..server.clone()
+    };
+    let engine = folder.start(vec![bad, server.clone()], Box::new(|_, _| {}));
+
+    let started = Instant::now();
+    thread::scope(|scope| {
+        let hanging = scope.spawn(|| engine.read(IMAGE, 0, 1));
+        thread::sleep(MOMENT);
+        let bytes = engine.read(OTHER_IMAGE, 0, u64::MAX);
+        let waited = started.elapsed();
+        assert!(bytes.unwrap() == server.content);
+        assert!(waited < Duration::from_secs(45), "{waited:?}");
+        engine.stop();
+        assert!(hanging.join().unwrap().is_err());
+    });
+}
+
+#[test]
+fn hanging_block_is_noticed_while_other_files_get_data() {
+    let folder = TestFolder::new("skips");
+    let mut server = FakeServer::new(Fault::SkipsTheBadFile, 0);
+    server.content = content(40 * BLOCK_SIZE);
+    let bad = FakeServer {
+        name: "bad",
+        ..server.clone()
+    };
+    let (events, received) = channel();
+    let listener = move |event: Event, _: Option<&str>| {
+        let _ = events.send(event.kind);
+    };
+    let engine = folder.start(vec![bad, server], Box::new(listener));
+
+    thread::scope(|scope| {
+        let hanging = scope.spawn(|| engine.read(IMAGE, 0, 1));
+        let is_noticed = (0..40).any(|block| {
+            engine.read(OTHER_IMAGE, block * BLOCK_SIZE, 1).unwrap();
+            thread::sleep(6 * MOMENT);
+            let is_lost = |event| matches!(event, EventKind::LineLost { image: IMAGE, .. });
+            received.try_iter().any(is_lost)
+        });
+        engine.stop();
+        assert!(is_noticed);
+        assert!(hanging.join().unwrap().is_err());
+    });
 }
 
 fn server_program() -> &'static str {
@@ -838,6 +909,39 @@ fn thirty_files_need_one_ssh_process_also_after_it_was_killed() {
     kill_last_of(&list);
     assert!(are_right(&engine, 0));
     assert_eq!(processes().lines().count(), 3);
+}
+
+#[test]
+fn suspected_file_gets_its_own_connection() {
+    let server = SshServer::start("own");
+    let list = server.folder.0.join("processes");
+    let bytes = content(2 * BLOCK_SIZE);
+    let mut servers = server.servers();
+    drop(servers.file(&server.address("C.img")));
+    list_processes(Arc::get_mut(&mut servers.known[0]).unwrap(), &list);
+    let sources = ["C.img", "D.img"].map(|name| {
+        fs::write(server.folder.0.join(name), &bytes).unwrap();
+        servers.file(&server.address(name)).unwrap()
+    });
+    for _ in 0..2 {
+        sources[0].suspicion.add(1);
+    }
+    let engine = server
+        .folder
+        .start(sources.into_iter().collect(), Box::new(|_, _| {}));
+    let are_right = |start: u64| {
+        [IMAGE, OTHER_IMAGE].map(|image| {
+            let read = engine.read(image, start, BLOCK_SIZE).unwrap();
+            read == bytes[start as usize..][..BLOCK_SIZE as usize]
+        })
+    };
+
+    assert_eq!(are_right(0), [true, true]);
+    kill_last_of(&list);
+    assert_eq!(are_right(BLOCK_SIZE), [true, true]);
+
+    let processes = fs::read_to_string(&list).unwrap();
+    assert_eq!(processes.lines().count(), 3);
 }
 
 #[test]

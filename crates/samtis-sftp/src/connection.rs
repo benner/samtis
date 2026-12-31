@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, BufReader, ErrorKind, Read, Write};
 use std::sync::mpsc::{RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -9,6 +9,7 @@ use samtis_core::BLOCK_SIZE;
 use samtis_engine::{Answers, Line};
 
 use crate::protocol::{self, Answer, Request, damaged};
+use crate::suspicion::Suspicion;
 use crate::watched::Watched;
 
 const READ_BUFFER_SIZE: usize = 256 * 1024;
@@ -47,12 +48,14 @@ enum Waiting {
 struct StartedFile {
     remote: Arc<RemoteFile>,
     answers: Answers,
+    suspicion: Suspicion,
 }
 
 struct State {
     has_ended: bool,
     heard: Instant,
     next_number: u32,
+    newest_answered: u32,
     waiting: BTreeMap<u32, Waiting>,
     files: BTreeMap<u32, StartedFile>,
 }
@@ -68,6 +71,22 @@ impl State {
         self.waiting.insert(number, waiting);
         number
     }
+
+    fn overtaken_files(&self) -> BTreeSet<u32> {
+        let overtaken = self.waiting.range(..self.newest_answered);
+        let files = overtaken.filter_map(|(_, waiting)| match waiting {
+            Waiting::Block { file, .. } => Some(*file),
+            _ => None,
+        });
+        files.collect()
+    }
+
+    fn suspect(&self) -> Option<(u32, u64)> {
+        match self.waiting.values().next()? {
+            Waiting::Block { file, block, .. } => Some((*file, *block)),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -81,22 +100,23 @@ impl SharedState {
     fn heard(&self) {
         let mut state = self.get();
         state.heard = Instant::now();
-        for file in state.files.values() {
-            file.answers.line_alive();
+        let overtaken = state.overtaken_files();
+        for (number, file) in &state.files {
+            if !overtaken.contains(number) {
+                file.answers.line_alive();
+            }
         }
     }
 
     fn end(&self, error: &io::Error) {
         let mut state = self.get();
         state.has_ended = true;
+        let suspect = state.suspect();
         let waiting = std::mem::take(&mut state.waiting);
-        let suspect = waiting.values().next().and_then(|first| match first {
-            Waiting::Block { file, .. } => Some(*file),
-            _ => None,
-        });
         for (number, file) in std::mem::take(&mut state.files) {
-            if suspect != Some(number) {
-                file.answers.line_alive();
+            match suspect {
+                Some((suspect, block)) if suspect == number => file.suspicion.add(block),
+                _ => file.answers.line_alive(),
             }
             file.answers.line_lost();
         }
@@ -133,6 +153,7 @@ impl Connection {
             has_ended: false,
             heard: Instant::now(),
             next_number: 0,
+            newest_answered: 0,
             waiting: BTreeMap::new(),
             files: BTreeMap::new(),
         })));
@@ -272,16 +293,21 @@ impl OpenedFile {
         self.remote.size
     }
 
-    pub(crate) fn start(&self, answers: Answers) {
+    pub(crate) fn start(&self, answers: Answers, suspicion: Suspicion) {
         let mut state = self.connection.state.get();
         if state.has_ended {
             answers.line_lost();
             return;
         }
         let remote = self.remote.clone();
-        state
-            .files
-            .insert(self.number, StartedFile { remote, answers });
+        state.files.insert(
+            self.number,
+            StartedFile {
+                remote,
+                answers,
+                suspicion,
+            },
+        );
     }
 }
 
@@ -298,24 +324,22 @@ impl Line for OpenedFile {
 impl Drop for OpenedFile {
     fn drop(&mut self) {
         let mut state = self.connection.state.get();
-        let mut has_requests = false;
-        state.files.remove(&self.number);
-        for waiting in state.waiting.values_mut() {
-            if matches!(waiting, Waiting::Block { file, .. } if *file == self.number) {
-                *waiting = Waiting::Nobody;
-                has_requests = true;
-            }
+        let is_own = |waiting: &Waiting| matches!(waiting, Waiting::Block { file, .. } if *file == self.number);
+        let is_silent = state.heard.elapsed() >= LONGEST_SILENCE;
+        if is_silent && state.waiting.values().any(is_own) {
+            drop(state);
+            self.connection.close();
+            return;
         }
-        let is_silent = has_requests && state.heard.elapsed() >= LONGEST_SILENCE;
+        state.files.remove(&self.number);
+        for waiting in state.waiting.values_mut().filter(|waiting| is_own(waiting)) {
+            *waiting = Waiting::Nobody;
+        }
         if !state.has_ended {
             let number = state.add(Waiting::Nobody);
             let close = Request::new(protocol::CLOSE).number(number);
             let close = close.text(&self.remote.handle).into_bytes();
             let _ = self.connection.requests.send(close);
-        }
-        drop(state);
-        if is_silent {
-            self.connection.close();
         }
     }
 }
@@ -357,16 +381,19 @@ impl Receiver {
             }
             Waiting::Nobody => return Ok(()),
         };
-        let StartedFile { remote, answers } = &state.files[&file];
+        state.newest_answered = state.newest_answered.max(number);
+        let StartedFile {
+            remote, answers, ..
+        } = &state.files[&file];
         let result = match answer.kind {
             protocol::DATA => {
                 let more = answer.text()?;
                 bytes.extend(more);
                 let here = bytes.len() as u64;
                 if !more.is_empty() && here < remote.length_of(block) {
-                    let _ = self.requests.send(remote.read_rest(number, block, here));
-                    let rest = Waiting::Block { file, block, bytes };
-                    state.waiting.insert(number, rest);
+                    let remote = remote.clone();
+                    let rest = state.add(Waiting::Block { file, block, bytes });
+                    let _ = self.requests.send(remote.read_rest(rest, block, here));
                     return Ok(());
                 }
                 Ok(bytes)
@@ -431,5 +458,39 @@ mod tests {
         assert_eq!(close.kind, protocol::CLOSE);
         close.number().unwrap();
         assert_eq!(close.text().unwrap(), b"file");
+    }
+
+    #[test]
+    fn file_is_overtaken_while_an_older_block_waits() {
+        let (connection, _server) = connected(Duration::from_secs(10));
+        let mut state = connection.state.get();
+        for file in [5, 6] {
+            let (block, bytes) = (0, Vec::new());
+            state.add(Waiting::Block { file, block, bytes });
+            state.add(Waiting::Nobody);
+        }
+
+        let overtaken = [0, 1, 2, 9].map(|newest| {
+            state.newest_answered = newest;
+            state.overtaken_files().into_iter().collect::<Vec<_>>()
+        });
+
+        assert_eq!(overtaken, [vec![], vec![], vec![5], vec![5, 6]]);
+    }
+
+    #[test]
+    fn only_a_block_can_be_suspected() {
+        let (connection, _server) = connected(Duration::from_secs(10));
+        let mut state = connection.state.get();
+        let nothing = state.suspect();
+        let (file, block, bytes) = (5, 7, Vec::new());
+        state.add(Waiting::Block { file, block, bytes });
+        let first = state.suspect();
+        state.waiting.insert(0, Waiting::Nobody);
+
+        assert_eq!(
+            [nothing, first, state.suspect()],
+            [None, Some((5, 7)), None]
+        );
     }
 }
