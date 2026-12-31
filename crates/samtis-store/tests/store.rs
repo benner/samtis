@@ -588,7 +588,7 @@ fn finished_file_that_is_gone_is_named() {
 #[test]
 fn names_of_own_files_are_refused() {
     let folder = TestFolder::new("own-names");
-    for name in ["lock", "a.map", "a.map.new", "a.partial"] {
+    for name in ["lock", "control.socket", "a.map", "a.map.new", "a.partial"] {
         let message = folder.open_as(name, SOURCE, SIZE).err().unwrap();
         let expected = format!("an image cannot be called {name:?}");
         assert!(message.to_string().starts_with(&expected), "{message}");

@@ -1,15 +1,22 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
+use std::time::Instant;
 
-use samtis_core::{BLOCK_SIZE, EventKind, ImageId};
+use samtis_core::{BLOCK_SIZE, Block, EventKind, ImageId};
 use samtis_engine::Image;
+
+use crate::speed::Speed;
+use crate::status::{ImageState, ImageStatus, Status};
 
 struct Progress {
     name: String,
     line_name: String,
+    size: u64,
     blocks: u64,
     blocks_here: u64,
     blocks_saved: u64,
+    has_line: bool,
+    disk_has_failed: bool,
 }
 
 impl Progress {
@@ -18,11 +25,36 @@ impl Progress {
             .checked_div(self.blocks)
             .unwrap_or(100)
     }
+
+    fn status(&self, unreadable_blocks: u64) -> ImageStatus {
+        let state = if self.disk_has_failed {
+            ImageState::DiskFailed
+        } else if self.blocks_saved == self.blocks {
+            ImageState::Complete
+        } else if self.has_line {
+            ImageState::Incomplete
+        } else {
+            ImageState::NoConnection
+        };
+        let bytes = |blocks: u64| (blocks * BLOCK_SIZE).min(self.size);
+        ImageStatus {
+            name: self.name.clone(),
+            state,
+            size: self.size,
+            bytes_here: bytes(self.blocks_here),
+            bytes_saved: bytes(self.blocks_saved),
+            unreadable_blocks,
+        }
+    }
 }
 
 pub(crate) struct Report {
     images: Vec<Progress>,
     lost_lines: BTreeMap<String, Option<ImageId>>,
+    unreadable: BTreeSet<Block>,
+    space_is_low: bool,
+    started: Instant,
+    speed: Speed,
 }
 
 impl Report {
@@ -30,13 +62,20 @@ impl Report {
         let images = images.map(|image| Progress {
             name: image.name.clone(),
             line_name: image.line_name.clone(),
+            size: image.size,
             blocks: image.size.div_ceil(BLOCK_SIZE),
             blocks_here: image.blocks_at_start,
             blocks_saved: image.blocks_at_start,
+            has_line: true,
+            disk_has_failed: false,
         });
         Self {
             images: images.collect(),
             lost_lines: BTreeMap::new(),
+            unreadable: BTreeSet::new(),
+            space_is_low: false,
+            started: Instant::now(),
+            speed: Speed::default(),
         }
     }
 
@@ -48,7 +87,42 @@ impl Report {
         self.images.iter().map(line).collect()
     }
 
+    pub(crate) fn status(&self) -> Status {
+        let images = (0..).map(ImageId).zip(&self.images);
+        let images = images.map(|(id, image)| {
+            let unreadable = self.unreadable.iter().filter(|block| block.image == id);
+            image.status(unreadable.count() as u64)
+        });
+        Status {
+            bytes_per_second: self.speed.bytes_per_second(self.started.elapsed()),
+            disk_space_is_low: self.space_is_low,
+            images: images.collect(),
+        }
+    }
+
+    fn note(&mut self, event: &EventKind) {
+        match event {
+            EventKind::BlockWritten(block) => {
+                self.unreadable.remove(block);
+                self.speed.add(self.started.elapsed(), BLOCK_SIZE);
+            }
+            EventKind::BlockUnreadable(block) => {
+                self.unreadable.insert(*block);
+            }
+            EventKind::UnreadableRetried { image, .. } => {
+                self.unreadable.retain(|block| block.image != *image);
+            }
+            EventKind::LineLost { image, .. } => self.images[image.0].has_line = false,
+            EventKind::LineRestored { image, .. } => self.images[image.0].has_line = true,
+            EventKind::DiskFailed { image, .. } => self.images[image.0].disk_has_failed = true,
+            EventKind::SpaceIsLow => self.space_is_low = true,
+            EventKind::SpaceIsFree => self.space_is_low = false,
+            _ => {}
+        }
+    }
+
     pub(crate) fn line(&mut self, event: &EventKind, reason: Option<String>) -> Option<String> {
+        self.note(event);
         if let EventKind::DiskFailed { image, .. } = event {
             self.lost_lines
                 .retain(|_, speaker| *speaker != Some(*image));
@@ -156,8 +230,6 @@ impl Report {
 mod tests {
     use std::time::Duration;
 
-    use samtis_core::Block;
-
     use super::*;
 
     fn image(name: &str, size: u64, blocks_at_start: u64) -> Image {
@@ -253,6 +325,78 @@ mod tests {
             "enough disk space again, the background download goes on",
         ];
         assert_eq!(lines, expected);
+    }
+
+    #[test]
+    fn status_follows_the_events() {
+        let images = ["C.img", "D.img"].map(|name| image(name, 2 * BLOCK_SIZE - 1, 0));
+        let mut report = Report::new(images.iter());
+        let [c, d] = [0, 1].map(ImageId);
+        let block = |image, number| Block { image, number };
+        let saved = EventKind::SaveFinished {
+            image: c,
+            blocks: 2,
+            sync: Duration::ZERO,
+            map: Duration::ZERO,
+        };
+        let restored = EventKind::LineRestored {
+            image: c,
+            lost_for: Duration::ZERO,
+            attempts: 1,
+        };
+        let mut after = |events: &[EventKind]| {
+            for event in events {
+                report.line(event, None);
+            }
+            let status = report.status();
+            let [c, d] = [0, 1].map(|image| {
+                let image = &status.images[image];
+                (image.state, image.bytes_here, image.unreadable_blocks)
+            });
+            (c, d, status.disk_space_is_low)
+        };
+        let nothing = (ImageState::Incomplete, 0, 0);
+        let full = 2 * BLOCK_SIZE - 1;
+
+        let low = after(&[
+            EventKind::SpaceIsLow,
+            EventKind::LineLost {
+                image: c,
+                blocks: 0,
+            },
+        ]);
+        let unreadable = after(&[
+            EventKind::SpaceIsFree,
+            restored,
+            EventKind::BlockUnreadable(block(c, 0)),
+            EventKind::BlockUnreadable(block(c, 1)),
+            EventKind::BlockUnreadable(block(d, 0)),
+            EventKind::BlockUnreadable(block(d, 1)),
+            EventKind::BlockWritten(block(d, 1)),
+        ]);
+        let retried = after(&[
+            EventKind::UnreadableRetried {
+                image: d,
+                blocks: 1,
+            },
+            EventKind::BlockWritten(block(c, 0)),
+            EventKind::BlockWritten(block(c, 1)),
+        ]);
+        let ended = after(&[
+            saved,
+            EventKind::DiskFailed {
+                image: d,
+                blocks: 0,
+            },
+        ]);
+
+        assert_eq!(low, ((ImageState::NoConnection, 0, 0), nothing, true));
+        let d_here = (ImageState::Incomplete, BLOCK_SIZE, 1);
+        assert_eq!(unreadable, ((ImageState::Incomplete, 0, 2), d_here, false));
+        let d_here = (ImageState::Incomplete, BLOCK_SIZE, 0);
+        assert_eq!(retried, ((ImageState::Incomplete, full, 0), d_here, false));
+        let d_failed = (ImageState::DiskFailed, BLOCK_SIZE, 0);
+        assert_eq!(ended, ((ImageState::Complete, full, 0), d_failed, false));
     }
 
     #[test]
