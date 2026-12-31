@@ -83,6 +83,23 @@ pub(crate) enum Command {
         #[arg(value_name = "ADDRESS", help = ADDRESS_HELP)]
         address: String,
     },
+    #[command(about = "Show the checksums of finished images, without the server")]
+    Verify {
+        #[arg(long, help = "The folder of samtis serve")]
+        folder: PathBuf,
+        #[arg(
+            long,
+            value_name = "CHECKSUM",
+            help = "SHA-256, SHA-1 or MD5 that the image must have, only with one NAME"
+        )]
+        expect: Option<String>,
+        #[arg(
+            required = true,
+            value_name = "NAME",
+            help = "File name of the image, like disk_C.img"
+        )]
+        names: Vec<String>,
+    },
 }
 
 #[cfg(test)]

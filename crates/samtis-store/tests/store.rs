@@ -474,3 +474,46 @@ fn folder_as_file(old: &Path, new: &Path) {
     fs::remove_dir(old).unwrap();
     fs::create_dir(new).unwrap();
 }
+
+#[test]
+fn saved_image_is_opened_without_its_address() {
+    let folder = TestFolder::new("saved");
+    save(&mut folder.open().unwrap(), &[2, 7]);
+
+    let mut opened = Folder::open_existing(&folder.0).unwrap();
+    let saved = opened.open_saved_image(NAME).unwrap();
+    let twice = opened.open_saved_image(NAME).err().unwrap();
+    let unknown = opened.open_saved_image("other.img").err().unwrap();
+    let outside = opened.open_saved_image("../data/foo.img").err().unwrap();
+
+    assert_eq!(saved.size, SIZE);
+    assert_eq!(blocks(&saved.files), [2, 7]);
+    assert_eq!(twice.to_string(), "two images are called \"foo.img\"");
+    let expected = "the folder has no data of \"other.img\"";
+    assert_eq!(unknown.to_string(), expected);
+    let expected = "\"../data/foo.img\" is not a file name";
+    assert_eq!(outside.to_string(), expected);
+    assert!(!folder.0.join("data/other.img.partial").exists());
+}
+
+#[test]
+fn missing_folder_is_not_created_and_a_broken_map_is_refused() {
+    let folder = TestFolder::new("not-saved");
+    let missing = Folder::open_existing(&folder.0).err().unwrap();
+    assert!(!folder.0.exists());
+    assert!(
+        missing
+            .to_string()
+            .contains("not-saved/data\": No such file")
+    );
+
+    drop(folder.open().unwrap());
+    for content in ["", "samtis map\nimage size many\nsource x\n"] {
+        let mut page = content.as_bytes().to_vec();
+        page.resize(4096, 0);
+        fs::write(folder.map(), page).unwrap();
+        let mut opened = Folder::open_existing(&folder.0).unwrap();
+        let broken = opened.open_saved_image(NAME).err().unwrap().to_string();
+        assert!(broken.ends_with("is not a map of samtis"), "{broken}");
+    }
+}

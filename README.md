@@ -120,6 +120,29 @@ not taken over when it begins or ends with a zero byte, or has an empty
 512-byte sector inside. Such blocks are downloaded again. For a disk image with
 much empty space that can be a large part.
 
+### Check the finished file
+
+After `everything is saved`, stop `samtis serve` and get the checksums:
+
+```sh
+samtis verify --folder ~/case-7 --expect 9f86d081... disk_C.img
+```
+
+```text
+disk_C.img: SHA-256 9f86d081...
+disk_C.img: SHA-1   a94a8fe5...
+disk_C.img: MD5     098f6bcd...
+disk_C.img: SHA-256 is as expected
+```
+
+`--expect` is optional and takes any of the three kinds. When the value
+differs, the exit code is 1. An unfinished image is refused. The server is not
+needed.
+
+This proves that every byte is right only when the expected value was made from
+the original, for example with `sha256sum` on the server, or with
+`Get-FileHash` on Windows.
+
 ## Open the partitions inside
 
 This needs root, and root may not read the images by default. Add the line
@@ -184,7 +207,6 @@ Do not use the `.partial` file directly: missing parts look like zeros there.
   nobody writes to.
 - Read a disk like `/dev/sda` over sftp, only files
 - Join split images (`disk.001`, `disk.002`)
-- Compare the finished file with a checksum
 - Download over https
 
 ## Development
