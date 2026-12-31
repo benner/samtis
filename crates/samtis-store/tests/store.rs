@@ -497,6 +497,21 @@ fn saved_image_is_opened_without_its_address() {
 }
 
 #[test]
+fn missing_blocks_are_counted_once() {
+    let folder = TestFolder::new("missing");
+    let mut files = folder.open().unwrap();
+    assert_eq!(files.map.missing_blocks(), 11);
+
+    save(&mut files, &[2, 9]);
+    save(&mut files, &[2, 3]);
+    let missing = files.map.missing_blocks();
+    drop(files);
+
+    assert_eq!(missing, 8);
+    assert_eq!(folder.open().unwrap().map.missing_blocks(), 8);
+}
+
+#[test]
 fn missing_folder_is_not_created_and_a_broken_map_is_refused() {
     let folder = TestFolder::new("not-saved");
     let missing = Folder::open_existing(&folder.0).err().unwrap();

@@ -16,6 +16,7 @@ pub struct BlockMap {
     file: File,
     bits: Vec<u8>,
     block_count: u64,
+    missing_blocks: u64,
 }
 
 impl BlockMap {
@@ -46,6 +47,7 @@ impl BlockMap {
             file,
             bits,
             block_count,
+            missing_blocks: block_count,
         })
     }
 
@@ -84,22 +86,33 @@ impl BlockMap {
                 expected: expected as u64,
             });
         }
-        Ok(Self {
+        let mut map = Self {
             file,
             bits: content[PAGE_SIZE..].to_vec(),
             block_count,
-        })
+            missing_blocks: block_count,
+        };
+        map.missing_blocks -= map.blocks().count() as u64;
+        Ok(map)
     }
 
     pub fn blocks(&self) -> impl Iterator<Item = u64> {
-        let is_here = |number: &u64| self.bits[byte_of(*number)] & bit_of(*number) != 0;
-        (0..self.block_count).filter(is_here)
+        (0..self.block_count).filter(|&number| self.has(number))
+    }
+
+    pub fn missing_blocks(&self) -> u64 {
+        self.missing_blocks
+    }
+
+    fn has(&self, number: u64) -> bool {
+        self.bits[byte_of(number)] & bit_of(number) != 0
     }
 
     pub fn add(&mut self, blocks: &[u64]) -> io::Result<()> {
         let mut changed_pages = BTreeSet::new();
         for &number in blocks {
             assert!(number < self.block_count, "block {number} is in the image");
+            self.missing_blocks -= u64::from(!self.has(number));
             self.bits[byte_of(number)] |= bit_of(number);
             changed_pages.insert(byte_of(number) / PAGE_SIZE);
         }
@@ -164,6 +177,7 @@ mod tests {
                 file: File::options().write(true).open(device).unwrap(),
                 bits: vec![0],
                 block_count: 8,
+                missing_blocks: 8,
             };
 
             assert!(map.add(&[0]).is_err(), "{device}");
