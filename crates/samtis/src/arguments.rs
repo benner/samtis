@@ -81,6 +81,13 @@ pub(crate) enum Command {
         )]
         addresses: Vec<String>,
     },
+    #[command(about = "Talk to a running samtis serve")]
+    Control {
+        #[arg(long, help = "The folder of samtis serve")]
+        folder: PathBuf,
+        #[command(subcommand)]
+        command: ControlCommand,
+    },
     #[command(about = "Take over a copy that was started with another program")]
     Import {
         #[arg(long, help = "Folder for samtis serve, without data of this image")]
@@ -112,6 +119,15 @@ pub(crate) enum Command {
             help = "File name of the image, like disk_C.img"
         )]
         names: Vec<String>,
+    },
+}
+
+#[derive(Subcommand)]
+pub(crate) enum ControlCommand {
+    #[command(about = "Show how much of every image is here")]
+    Status {
+        #[arg(long, help = "Print JSON for scripts, sizes in bytes")]
+        json: bool,
     },
 }
 

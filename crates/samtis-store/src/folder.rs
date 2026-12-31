@@ -6,6 +6,8 @@ use std::path::{Path, PathBuf};
 
 use crate::{BlockMap, DataFile, FinalName, FreeSpace, OpenError};
 
+pub const CONTROL_SOCKET: &str = "control.socket";
+const OWN_NAMES: [&str; 2] = ["lock", CONTROL_SOCKET];
 const OWN_ENDINGS: [&str; 3] = [".map", ".map.new", ".partial"];
 
 pub struct ImageFiles {
@@ -128,7 +130,7 @@ fn check_name(name: &str) -> Result<(), OpenError> {
     if Path::new(name).file_name() != Some(OsStr::new(name)) {
         return Err(OpenError::InvalidName(name.to_string()));
     }
-    if name == "lock" || OWN_ENDINGS.iter().any(|ending| name.ends_with(ending)) {
+    if OWN_NAMES.contains(&name) || OWN_ENDINGS.iter().any(|ending| name.ends_with(ending)) {
         return Err(OpenError::ReservedName(name.to_string()));
     }
     Ok(())

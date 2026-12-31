@@ -16,6 +16,8 @@ use samtis_sftp::Servers;
 use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
 use signal_hook::iterator::Signals;
 
+use crate::control::{Control, Request};
+use crate::progress::print_line;
 use crate::report::Report;
 use crate::source::sources;
 
@@ -79,6 +81,11 @@ pub(crate) fn serve(
         Box::new(send_event),
     )?);
     let _ = report.0.set(Mutex::new(Report::new(engine.images())));
+    let asked = report.clone();
+    let control = Control::listen(folder, move |Request::Status| asked.get().status());
+    if let Err(error) = &control {
+        print_line(&format!("samtis control does not work: {error}"));
+    }
     listen_to_signals(notices.clone())?;
     let at_the_end = move || {
         let _ = notices.send(Notice::Unmounted);
@@ -86,7 +93,7 @@ pub(crate) fn serve(
     let mounted = Mount::new(engine.clone(), mount, access, at_the_end).map_err(at_mount)?;
     let lines = report.get().start(mount);
     for line in lines {
-        print(&line);
+        print_line(&line);
     }
     engine.start_background();
     let end = wait_for_the_end(&received, &mounted);
@@ -136,10 +143,6 @@ fn listen_to_signals(notices: Sender<Notice>) -> io::Result<()> {
     Ok(())
 }
 
-fn print(line: &str) {
-    let _ = writeln!(io::stdout(), "{line}");
-}
-
 fn wait_for_the_end(received: &Receiver<Notice>, mounted: &Mount) -> Notice {
     let mut next_unmount: Option<Instant> = None;
     loop {
@@ -155,11 +158,11 @@ fn wait_for_the_end(received: &Receiver<Notice>, mounted: &Mount) -> Notice {
                 return Notice::Signal;
             }
             if error.is_some() && is_first_signal {
-                print("still in use, stops when it is free; press Ctrl+C again to stop now");
+                print_line("still in use, stops when it is free; press Ctrl+C again to stop now");
             }
         }
         match notice {
-            Ok(Notice::Line(line)) => print(&line),
+            Ok(Notice::Line(line)) => print_line(&line),
             Err(RecvTimeoutError::Timeout) => {}
             Ok(Notice::Signal) if is_first_signal => {}
             end => return end.unwrap_or(Notice::EngineStopped),

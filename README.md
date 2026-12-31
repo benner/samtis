@@ -63,6 +63,22 @@ Stop with Ctrl+C. While a program still uses an image, the stop waits for it. A
 second Ctrl+C stops at once, and that program gets read errors. Run the same
 command again to go on.
 
+### See how far it is
+
+In another terminal:
+
+```sh
+samtis control --folder ~/case-7 status
+```
+
+```text
+disk_C.img: 45% is here, 419.1 of 931.5 GiB
+disk_D.img: 100% is here, 120.0 of 120.0 GiB, everything is saved
+84 MiB/s, about 1 h 45 min left
+```
+
+`status --json` prints the same for scripts, with all sizes in bytes.
+
 ### Addresses
 
 - `sftp://server/evidence/disk_C.img` is a file on a server. Write a space as
@@ -215,6 +231,7 @@ case-7/
 │   ├── disk_C.img.partial   the data, not complete yet
 │   ├── disk_D.img           the data, complete and read-only
 │   ├── disk_D.img.map
+│   ├── control.socket       for samtis control, only while SAMTIS runs
 │   └── lock
 └── mount/
     ├── disk_C.img           the files for your tools
