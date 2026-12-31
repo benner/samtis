@@ -9,6 +9,9 @@ pub(crate) struct ServerAddress {
 
 impl Display for ServerAddress {
     fn fmt(&self, formatter: &mut Formatter) -> fmt::Result {
+        if let Some(user) = &self.user {
+            write!(formatter, "{user}@")?;
+        }
         match self.port {
             Some(port) if self.host.contains(':') => write!(formatter, "[{}]:{port}", self.host),
             Some(port) => write!(formatter, "{}:{port}", self.host),
