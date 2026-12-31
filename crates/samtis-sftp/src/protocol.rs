@@ -1,5 +1,7 @@
 use std::io::{self, ErrorKind, Read};
 
+use samtis_engine::FileState;
+
 use crate::messages::printable;
 
 pub(crate) const INIT: u8 = 1;
@@ -21,6 +23,7 @@ const PERMISSION_DENIED: u32 = 3;
 const HAS_SIZE: u32 = 1;
 const HAS_OWNER: u32 = 2;
 const HAS_MODE: u32 = 4;
+const HAS_TIMES: u32 = 8;
 const FILE_TYPE: u32 = 0o170_000;
 const REGULAR_FILE: u32 = 0o100_000;
 const LONGEST_MESSAGE: u32 = 1024 * 1024;
@@ -117,7 +120,7 @@ impl Answer {
         io::Error::new(kind, format!("the server answered: {text} ({code})"))
     }
 
-    pub(crate) fn file_size(&mut self) -> io::Result<u64> {
+    pub(crate) fn file_state(&mut self) -> io::Result<FileState> {
         let flags = self.number()?;
         let refused = |text| io::Error::new(ErrorKind::InvalidInput, text);
         if flags & HAS_SIZE == 0 {
@@ -130,6 +133,12 @@ impl Answer {
         if flags & HAS_MODE != 0 && self.number()? & FILE_TYPE != REGULAR_FILE {
             return Err(refused("not a file"));
         }
-        Ok(size)
+        let modified = if flags & HAS_TIMES == 0 {
+            None
+        } else {
+            self.take(4)?;
+            Some(u64::from(self.number()?))
+        };
+        Ok(FileState { size, modified })
     }
 }

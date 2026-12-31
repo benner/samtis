@@ -76,7 +76,8 @@ pub fn import(
         address: address.clone(),
         error,
     };
-    let size = source.size().map_err(at_source)?;
+    let original = source.state().map_err(at_source)?;
+    let size = original.size;
     let length = state.len();
     if length > size {
         let problem = format!("it has {length} bytes, but {address} has only {size}");
@@ -115,7 +116,7 @@ pub fn import(
         let path = copy.to_path_buf();
         return Err(ImportError::Differs { path, address });
     }
-    let files = folder.open_image(&name, &address, size);
+    let files = folder.open_image(&name, &address, original);
     let ImageFiles {
         data,
         mut map,

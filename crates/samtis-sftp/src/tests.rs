@@ -9,10 +9,12 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::channel;
 use std::sync::{Arc, Mutex, Weak};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use samtis_core::{BLOCK_SIZE, Block, Event, EventKind, ImageId};
-use samtis_engine::{Answers, Engine, Line, Listener, NamedSource, OnLineLoss, Settings, Source};
+use samtis_engine::{
+    Answers, Engine, FileState, Line, Listener, NamedSource, OnLineLoss, Settings, Source,
+};
 
 use crate::address::{Address, ServerAddress, has_password};
 use crate::connection::Connection;
@@ -28,9 +30,12 @@ const MOMENT: Duration = Duration::from_millis(100);
 const SETTINGS: Settings = Settings {
     on_line_loss: OnLineLoss::Fail,
     keep_free: 0,
+    accept_changed_files: false,
+    pause_between_checks: Duration::from_secs(60),
 };
 const PATIENCE: Duration = Duration::from_secs(10);
 const REGULAR_FILE: u32 = 0o100_644;
+const MODIFIED: u32 = 1_798_700_000;
 const FOLDER: u32 = 0o040_755;
 
 struct TestFolder(PathBuf);
@@ -203,9 +208,9 @@ fn handle() -> Vec<u8> {
 fn state(size: u64, mode: u32) -> Vec<u8> {
     let state = Request::new(protocol::ATTRIBUTES)
         .number(0)
-        .number(1 | 2 | 4);
+        .number(1 | 2 | 4 | 8);
     let state = state.long_number(size).number(1000).number(1000);
-    state.number(mode).into_bytes()
+    state.number(mode).number(1).number(MODIFIED).into_bytes()
 }
 
 fn status(number: u32, code: u32) -> Vec<u8> {
@@ -230,7 +235,8 @@ fn opened(answers: &[Vec<u8>]) -> io::Result<u64> {
     });
     let (input, output) = (Box::new(client.try_clone()?), Box::new(client.try_clone()?));
     let connection = Connection::open(input, output, Box::new(()), PATIENCE);
-    let size = connection.and_then(|connection| Ok(connection.open_file("/disk.img")?.size()));
+    let size =
+        connection.and_then(|connection| Ok(connection.open_file("/disk.img")?.state().size));
     client.shutdown(Shutdown::Both)?;
     serving.join().unwrap();
     size
@@ -509,8 +515,8 @@ impl Source for FakeServer {
         "fake".to_string()
     }
 
-    fn size(&self) -> io::Result<u64> {
-        Ok(self.content.len() as u64)
+    fn state(&self) -> io::Result<FileState> {
+        Ok((self.content.len() as u64).into())
     }
 
     fn connect(&self, answers: Answers) -> io::Result<Box<dyn Line>> {
@@ -526,7 +532,7 @@ impl Source for FakeServer {
         };
         drop(shared);
         let file = connection.open_file(&format!("/{}", self.name))?;
-        assert_eq!(file.size(), self.size()?);
+        assert_eq!(file.state().size, self.state()?.size);
         if self.fault == Fault::EndBeforeTheStart {
             thread::sleep(MOMENT);
         }
@@ -1026,7 +1032,7 @@ fn proxy_of_ssh_ends_with_it() {
     fs::write(&config, all).unwrap();
 
     let source = server.source("disk.img");
-    let size = source.size().unwrap();
+    let size = source.state().unwrap().size;
     let process = fs::read_to_string(list).unwrap();
     let process = Path::new("/proc").join(process.trim());
     let was_running = process.exists();
@@ -1042,20 +1048,58 @@ fn proxy_of_ssh_ends_with_it() {
 }
 
 #[test]
-fn file_with_another_size_is_refused_at_a_reconnect() {
-    let server = SshServer::start("other-size");
+fn state_has_the_size_and_the_time_of_the_last_change() {
+    let server = SshServer::start("state");
+    let path = server.folder.0.join("disk.img");
+    fs::write(&path, content(100)).unwrap();
+    let modified = Duration::from_secs(MODIFIED.into());
+    let file = fs::File::options().write(true).open(path).unwrap();
+    file.set_modified(UNIX_EPOCH + modified).unwrap();
+
+    let state = server.source("disk.img").state().unwrap();
+
+    let expected = FileState {
+        size: 100,
+        modified: Some(MODIFIED.into()),
+    };
+    assert_eq!(state, expected);
+}
+
+#[test]
+fn changed_file_is_not_used_after_a_reconnect() {
+    let server = SshServer::start("changed");
+    let list = server.folder.0.join("processes");
     let path = server.folder.0.join("disk.img");
     fs::write(&path, content(3 * BLOCK_SIZE)).unwrap();
-    let source = server.source("disk.img");
-    assert_eq!(source.size().unwrap(), 3 * BLOCK_SIZE);
+    let mut source = server.source("disk.img");
+    list_processes(server_of(&mut source), &list);
+    let engine = server.folder.engine(source);
+    let first = engine.read(IMAGE, 0, 100).unwrap();
 
     fs::write(&path, content(100)).unwrap();
-    let error = source.size().unwrap_err();
-    fs::write(&path, content(3 * BLOCK_SIZE)).unwrap();
+    kill_last_of(&list);
+    let missing = engine.read(IMAGE, 2 * BLOCK_SIZE, 100).unwrap_err();
+    let saved = engine.read(IMAGE, 0, 100).unwrap();
 
-    let expected = "it has 100 bytes now, but had 196608 bytes at the start";
-    assert_eq!(error.to_string(), expected);
-    assert_eq!(source.size().unwrap(), 3 * BLOCK_SIZE);
+    let expected = "the original was changed: now 100 bytes";
+    assert!(missing.to_string().starts_with(expected), "{missing}");
+    assert!(first == saved);
+}
+
+#[test]
+fn later_look_at_the_state_does_not_keep_the_file_open() {
+    let server = SshServer::start("look");
+    fs::write(server.folder.0.join("disk.img"), content(5)).unwrap();
+    let source = server.source("disk.img");
+    let is_kept = || source.opened.lock().unwrap().is_some();
+
+    source.state().unwrap();
+    let at_the_start = is_kept();
+    source.opened.lock().unwrap().take();
+    source.was_connected.store(true, Ordering::SeqCst);
+    source.state().unwrap();
+
+    assert!(at_the_start && !is_kept());
 }
 
 #[test]
@@ -1063,9 +1107,9 @@ fn missing_file_and_missing_program_are_explained() {
     let server = SshServer::start("missing");
     let mut source = server.source("nothing.img");
 
-    let missing_file = source.size().unwrap_err();
+    let missing_file = source.state().unwrap_err();
     server_of(&mut source).program = vec!["/nowhere/ssh".to_string()];
-    let missing_program = source.size().unwrap_err();
+    let missing_program = source.state().unwrap_err();
 
     assert_eq!(missing_file.kind(), ErrorKind::NotFound);
     assert!(missing_program.to_string().starts_with("/nowhere/ssh: "));

@@ -4,7 +4,7 @@ use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
-use crate::{BlockMap, DataFile, FinalName, FreeSpace, OpenError};
+use crate::{BlockMap, DataFile, FileState, FinalName, FreeSpace, OpenError};
 
 pub const CONTROL_SOCKET: &str = "control.socket";
 const OWN_NAMES: [&str; 2] = ["lock", CONTROL_SOCKET];
@@ -70,8 +70,9 @@ impl Folder {
         if !map_path.try_exists().map_err(OpenError::at(&map_path))? {
             return Err(OpenError::NoData(name.to_string()));
         }
-        let (source, size) = BlockMap::image_of(&map_path)?;
-        let files = self.open_image(name, &source, size)?;
+        let (source, state) = BlockMap::image_of(&map_path)?;
+        let files = self.open_image(name, &source, state)?;
+        let size = state.size;
         Ok(SavedImage { size, files })
     }
 
@@ -79,8 +80,10 @@ impl Folder {
         &mut self,
         name: &str,
         source: &str,
-        size: u64,
+        state: impl Into<FileState>,
     ) -> Result<ImageFiles, OpenError> {
+        let state = state.into();
+        let size = state.size;
         check_name(name)?;
         if self.names.contains(name) {
             return Err(OpenError::NameTaken(name.to_string()));
@@ -89,7 +92,7 @@ impl Folder {
         let finished = self.path.join(name);
         let map_path = self.path.join(format!("{name}.map"));
         let has_map = map_path.try_exists().map_err(OpenError::at(&map_path))?;
-        let known_map = has_map.then(|| BlockMap::open(&map_path, source, size));
+        let known_map = has_map.then(|| BlockMap::open(&map_path, source, state));
         let known_map = known_map.transpose()?;
         let is_complete = known_map.as_ref().map(BlockMap::missing_blocks) == Some(0);
         let has_partial = partial.try_exists().map_err(OpenError::at(&partial))?;
@@ -103,7 +106,7 @@ impl Folder {
             Some(map) => (DataFile::open(&partial, size, true)?, map),
             None => {
                 let data = DataFile::create(&partial, size)?;
-                let map = BlockMap::create(&map_path, source, size, &self.opened)?;
+                let map = BlockMap::create(&map_path, source, state, &self.opened)?;
                 (data, map)
             }
         };

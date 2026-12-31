@@ -66,6 +66,11 @@ pub(crate) enum Command {
         keep_free: u32,
         #[arg(
             long,
+            help = "Goes on with saved data although the time of the original is different now"
+        )]
+        accept_changed_files: bool,
+        #[arg(
+            long,
             value_name = "FILE",
             help = SSH_CONFIG_HELP
         )]

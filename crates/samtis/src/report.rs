@@ -17,7 +17,7 @@ struct Progress {
     blocks_saved: u64,
     has_line: bool,
     is_paused: bool,
-    disk_has_failed: bool,
+    failure: Option<ImageState>,
 }
 
 impl Progress {
@@ -28,8 +28,8 @@ impl Progress {
     }
 
     fn status(&self, unreadable_blocks: u64) -> ImageStatus {
-        let state = if self.disk_has_failed {
-            ImageState::DiskFailed
+        let state = if let Some(failure) = self.failure {
+            failure
         } else if self.blocks_saved == self.blocks {
             ImageState::Complete
         } else if self.has_line {
@@ -70,7 +70,7 @@ impl Report {
             blocks_saved: image.blocks_at_start,
             has_line: true,
             is_paused: false,
-            disk_has_failed: false,
+            failure: None,
         });
         Self {
             images: images.collect(),
@@ -117,7 +117,12 @@ impl Report {
             }
             EventKind::LineLost { image, .. } => self.images[image.0].has_line = false,
             EventKind::LineRestored { image, .. } => self.images[image.0].has_line = true,
-            EventKind::DiskFailed { image, .. } => self.images[image.0].disk_has_failed = true,
+            EventKind::DiskFailed { image, .. } => {
+                self.images[image.0].failure = Some(ImageState::DiskFailed);
+            }
+            EventKind::ImageFailed { image, .. } => {
+                self.images[image.0].failure = Some(ImageState::OriginalChanged);
+            }
             EventKind::Paused(image) => self.images[image.0].is_paused = true,
             EventKind::Resumed(image) => self.images[image.0].is_paused = false,
             EventKind::SpaceIsLow => self.space_is_low = true,
@@ -128,10 +133,10 @@ impl Report {
 
     pub(crate) fn line(&mut self, event: &EventKind, reason: Option<String>) -> Option<String> {
         self.note(event);
-        if let EventKind::DiskFailed { image, .. } = event {
+        if let EventKind::DiskFailed { image, .. } | EventKind::ImageFailed { image, .. } = event {
             self.lost_lines
                 .retain(|_, speaker| *speaker != Some(*image));
-            return Some(self.failed_disk(*image, &reason.unwrap_or_default()));
+            return Some(self.failed_image(*image, &reason.unwrap_or_default()));
         }
         match event {
             EventKind::SpaceIsLow => {
@@ -163,7 +168,8 @@ impl Report {
             EventKind::SaveFinished { image, blocks, .. } => {
                 let progress = &mut self.images[image.0];
                 progress.blocks_saved += blocks;
-                let is_complete = progress.blocks_saved == progress.blocks;
+                let is_complete =
+                    progress.blocks_saved == progress.blocks && progress.failure.is_none();
                 (
                     *image,
                     is_complete.then_some("everything is saved")?.to_string(),
@@ -219,9 +225,9 @@ impl Report {
         format!("{name}: cannot be opened, next try in {pause} s: {problem}")
     }
 
-    pub(crate) fn failed_disk(&self, image: ImageId, error: &str) -> String {
+    pub(crate) fn failed_image(&self, image: ImageId, failure: &str) -> String {
         let name = &self.images[image.0].name;
-        format!("{name}: cannot save data: {error}; only saved data can be read until a restart")
+        format!("{name}: {failure}; only saved data can be read until a restart")
     }
 
     fn count(&mut self, image: ImageId) -> Option<u64> {
@@ -329,7 +335,7 @@ mod tests {
             "server: the line is lost",
             "server: no connection, next try in 4 s: it broke",
             "server: connected again after 7 s",
-            "disk.img: cannot save data: it broke; only saved data can be read until a restart",
+            "disk.img: it broke; only saved data can be read until a restart",
             "disk.img: the background download is paused",
             "disk.img: the background download goes on",
             "disk space is low, the background download waits; make space or use a smaller --keep-free",
@@ -408,6 +414,30 @@ mod tests {
         assert_eq!(retried, ((ImageState::Incomplete, full, 0), d_here, false));
         let d_failed = (ImageState::DiskFailed, BLOCK_SIZE, 0);
         assert_eq!(ended, ((ImageState::Complete, full, 0), d_failed, false));
+    }
+
+    #[test]
+    fn changed_original_is_reported_and_never_complete() {
+        let mut report = report(BLOCK_SIZE, 0);
+        let image = ImageId(0);
+        let block = Block { image, number: 0 };
+        report.line(&EventKind::BlockWritten(block), None);
+
+        let changed = EventKind::ImageFailed { image, blocks: 0 };
+        let changed = report.line(&changed, Some("the original was changed".to_string()));
+        let saved = EventKind::SaveFinished {
+            image,
+            blocks: 1,
+            sync: Duration::ZERO,
+            map: Duration::ZERO,
+        };
+        let saved = report.line(&saved, None);
+
+        let expected = "disk.img: the original was changed; \
+                        only saved data can be read until a restart";
+        assert_eq!(changed.as_deref(), Some(expected));
+        assert_eq!(saved, None);
+        assert_eq!(report.status().images[0].state, ImageState::OriginalChanged);
     }
 
     #[test]

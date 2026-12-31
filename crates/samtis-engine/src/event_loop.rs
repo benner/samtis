@@ -7,7 +7,8 @@ use std::time::{Duration, Instant};
 use samtis_core::{Action, BLOCK_SIZE, Block, Core, Event, ImageId, Input, ReadId, Step};
 
 use crate::message::Message;
-use crate::source::{Answers, Line, Source};
+use crate::original::Original;
+use crate::source::{Answers, Line};
 
 pub type Listener = Box<dyn FnMut(Event, Option<&str>) + Send>;
 
@@ -19,7 +20,7 @@ pub(crate) enum SaveTask {
 }
 
 pub(crate) struct ImageState {
-    pub(crate) source: Arc<dyn Source>,
+    pub(crate) original: Arc<Original>,
     pub(crate) size: u64,
     pub(crate) line: Option<Box<dyn Line>>,
     pub(crate) line_number: u64,
@@ -162,8 +163,13 @@ impl EventLoop {
                 let state = &mut self.images[image.0];
                 match result {
                     Ok(connected) if line == state.line_number => {
-                        state.line = Some(connected);
-                        Some(Input::LineReady(image))
+                        match state.original.change(connected.state()) {
+                            Some(change) => self.changed(image, change),
+                            None => {
+                                state.line = Some(connected);
+                                Some(Input::LineReady(image))
+                            }
+                        }
                     }
                     result => {
                         self.reason = result.err().map(|error| error.to_string());
@@ -175,15 +181,25 @@ impl EventLoop {
             Message::Written(block) => Some(Input::BlockWritten(block)),
             Message::Synced(image) => Some(Input::DataSynced(image)),
             Message::AddedToMap(image) => Some(Input::AddedToMap(image)),
+            Message::Changed { image, change } => self.changed(image, change),
             Message::DiskFailed { image, error } => {
-                let state = &mut self.images[image.0];
-                state.close_line();
-                let _ = state.failure.set(error.to_string());
-                self.reason = Some(error.to_string());
+                self.fail(image, format!("cannot save data: {error}"));
                 Some(Input::DiskFailed(image))
             }
             Message::Stop => Some(Input::Stop),
         }
+    }
+
+    fn changed(&mut self, image: ImageId, change: String) -> Option<Input> {
+        self.fail(image, change);
+        Some(Input::ImageFailed(image))
+    }
+
+    fn fail(&mut self, image: ImageId, failure: String) {
+        let state = &mut self.images[image.0];
+        state.close_line();
+        let _ = state.failure.set(failure.clone());
+        self.reason = Some(failure);
     }
 
     fn follow(&mut self, step: Step) {
@@ -242,7 +258,7 @@ impl EventLoop {
 
     fn connect(&mut self, image: ImageId) {
         let state = &self.images[image.0];
-        let (source, messages) = (state.source.clone(), self.messages.clone());
+        let (source, messages) = (state.original.source.clone(), self.messages.clone());
         let line = state.line_number;
         let answers = Answers {
             image,
@@ -269,6 +285,7 @@ mod tests {
 
     use super::*;
     use crate::local_file::LocalFile;
+    use crate::source::Source;
 
     #[test]
     fn disconnect_closes_the_line_and_is_reported_once() {
@@ -282,7 +299,7 @@ mod tests {
         };
         let line = source.connect(answers).unwrap();
         let state = ImageState {
-            source,
+            original: Arc::new(Original::new(source, BLOCK_SIZE.into(), false)),
             size: BLOCK_SIZE,
             line: Some(line),
             line_number: 0,
