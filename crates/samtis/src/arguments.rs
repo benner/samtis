@@ -8,6 +8,8 @@ const ADDRESS_HELP: &str =
 const SSH_CONFIG_HELP: &str =
     "Settings for ssh, used instead of ~/.ssh/config and /etc/ssh/ssh_config";
 
+const IMAGE_NAMES_HELP: &str = "File names of the images, like disk_C.img [default: all]";
+
 #[derive(Parser)]
 #[command(version, about)]
 pub(crate) struct Arguments {
@@ -129,6 +131,18 @@ pub(crate) enum ControlCommand {
         #[arg(long, help = "Print JSON for scripts, sizes in bytes")]
         json: bool,
     },
+    #[command(about = "Pause the background download; reads of your tools go on")]
+    Pause {
+        #[arg(value_name = "NAME", help = IMAGE_NAMES_HELP)]
+        names: Vec<String>,
+    },
+    #[command(about = "Go on with the background download")]
+    Resume {
+        #[arg(value_name = "NAME", help = IMAGE_NAMES_HELP)]
+        names: Vec<String>,
+    },
+    #[command(about = "Stop samtis serve, the same as Ctrl+C there")]
+    Stop,
 }
 
 #[cfg(test)]

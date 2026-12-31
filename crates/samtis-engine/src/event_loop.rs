@@ -119,6 +119,8 @@ impl EventLoop {
                 })
             }
             Message::StartBackground => Some(Input::StartBackground),
+            Message::Pause(image) => Some(Input::Pause(image)),
+            Message::Resume(image) => Some(Input::Resume(image)),
             Message::Answer { block, line, bytes } => {
                 let image = &self.images[block.image.0];
                 if line != image.line_number {

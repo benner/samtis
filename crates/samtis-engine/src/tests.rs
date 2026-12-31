@@ -549,6 +549,34 @@ fn finished_image_gets_its_final_name() {
 }
 
 #[test]
+fn only_a_resumed_image_is_downloaded_in_the_background() {
+    let folder = TestFolder::new("paused");
+    let source = TestSource::new(20, Behavior::Works);
+    let (events, received) = channel();
+    let listener = move |event: Event, _: Option<&str>| {
+        let _ = events.send(event.kind);
+    };
+    let images = folder.images();
+    let engine = Engine::start(&images, source.named(), SETTINGS, Box::new(listener)).unwrap();
+
+    engine.pause(IMAGE);
+    engine.start_background();
+    let bytes = engine.read(IMAGE, 19 * BLOCK_SIZE, BLOCK_SIZE).unwrap();
+    let while_paused = source.requested().len();
+    engine.resume(IMAGE);
+    let mut saved = 0;
+    while saved < 20 {
+        let event = received.recv_timeout(PATIENCE).unwrap();
+        if let EventKind::SaveFinished { blocks, .. } = event {
+            saved += blocks;
+        }
+    }
+
+    assert!(bytes == source.block(19));
+    assert_eq!(while_paused, 1);
+}
+
+#[test]
 fn background_waits_when_the_disk_is_nearly_full_and_reads_work() {
     let folder = TestFolder::new("low-space");
     let source = TestSource::new(20, Behavior::Works);

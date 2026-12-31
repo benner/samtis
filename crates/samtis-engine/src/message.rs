@@ -13,6 +13,8 @@ pub(crate) enum Message {
         reply: Sender<bool>,
     },
     StartBackground,
+    Pause(ImageId),
+    Resume(ImageId),
     Answer {
         block: Block,
         line: u64,

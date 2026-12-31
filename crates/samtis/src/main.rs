@@ -17,7 +17,7 @@ use clap::Parser;
 use samtis_engine::Settings;
 use samtis_mount::Access;
 
-use crate::arguments::{Arguments, Command, ControlCommand};
+use crate::arguments::{Arguments, Command};
 
 const GIBIBYTE: u64 = 1024 * 1024 * 1024;
 
@@ -63,9 +63,7 @@ fn run(command: Command) -> Result<(), Box<dyn Error>> {
                 &addresses,
             )
         }
-        Command::Control { folder, command } => match command {
-            ControlCommand::Status { json } => control::show_status(&folder, json),
-        },
+        Command::Control { folder, command } => control::control(&folder, command),
         Command::Import {
             folder,
             from,
