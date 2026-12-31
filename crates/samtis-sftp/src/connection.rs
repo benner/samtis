@@ -220,11 +220,13 @@ impl Connection {
         if state.has_ended {
             return Err(failed(&ErrorKind::UnexpectedEof.into(), step));
         }
+        let asked = Instant::now();
         let number = state.add(Waiting::Question(reply));
         let _ = self.requests.send(request(number).into_bytes());
         drop(state);
         let answer = answer.recv_timeout(self.time_limit);
-        if let Err(RecvTimeoutError::Timeout) = answer {
+        let is_late = matches!(answer, Err(RecvTimeoutError::Timeout));
+        if is_late && self.state.get().heard < asked {
             self.close();
         }
         let answer = answer.map_err(|_| silent(step))?;
@@ -383,16 +385,38 @@ mod tests {
 
     use super::*;
 
-    #[test]
-    fn file_without_requests_is_closed_and_the_quiet_connection_stays() {
+    fn connected(limit: Duration) -> (Arc<Connection>, UnixStream) {
         let (client, mut server) = UnixStream::pair().unwrap();
         let hello = Request::new(protocol::VERSION).number(3);
         server.write_all(&hello.into_bytes()).unwrap();
         let (input, output) = (client.try_clone().unwrap(), client);
-        let limit = Duration::from_secs(10);
         let process = Box::new(());
         let connection = Connection::open(Box::new(input), Box::new(output), process, limit);
-        let connection = connection.unwrap();
+        Answer::read(&mut server).unwrap();
+        (connection.unwrap(), server)
+    }
+
+    #[test]
+    fn late_answer_ends_the_connection_only_when_nothing_else_arrives() {
+        for (others_are_served, expected) in [(true, false), (false, true)] {
+            let (connection, mut server) = connected(Duration::from_millis(500));
+            let asking = connection.clone();
+            let opening = thread::spawn(move || asking.open_file("/disk.img").err());
+            Answer::read(&mut server).unwrap();
+            if others_are_served {
+                connection.state.heard();
+            }
+
+            let error = opening.join().unwrap().unwrap();
+
+            assert_eq!(error.kind(), ErrorKind::TimedOut);
+            assert_eq!(connection.has_ended(), expected);
+        }
+    }
+
+    #[test]
+    fn file_without_requests_is_closed_and_the_quiet_connection_stays() {
+        let (connection, mut server) = connected(Duration::from_secs(10));
         connection.state.get().heard = Instant::now() - 2 * LONGEST_SILENCE;
         let handle = b"file".to_vec();
 
@@ -403,7 +427,6 @@ mod tests {
         });
 
         assert!(!connection.has_ended());
-        Answer::read(&mut server).unwrap();
         let mut close = Answer::read(&mut server).unwrap();
         assert_eq!(close.kind, protocol::CLOSE);
         close.number().unwrap();
