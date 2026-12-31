@@ -26,9 +26,19 @@ not after the whole copy is done.
 
 - Linux with FUSE 3 (the package `fuse3`, for `fusermount3`)
 - `ssh` for images on a server
-- Rust 1.95 or newer to build it
 
 ## Install
+
+Download the program and its checksum from the
+[newest release](https://github.com/benner/samtis/releases/latest). It is one
+file for 64-bit Intel and AMD computers and needs no libraries:
+
+```sh
+sha256sum --check samtis-x86_64-linux.sha256
+sudo install samtis-x86_64-linux /usr/local/bin/samtis
+```
+
+Or build it with Rust 1.95 or newer:
 
 ```sh
 git clone https://github.com/benner/samtis.git
