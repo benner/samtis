@@ -8,6 +8,7 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use rustix::process::{Resource, Rlimit, getrlimit, setrlimit};
 use samtis_core::Event;
 use samtis_engine::{Engine, OnLineLoss};
 use samtis_mount::{Access, Mount};
@@ -54,6 +55,7 @@ pub(crate) fn serve(
     ssh_config: Option<&Path>,
     addresses: &[String],
 ) -> Result<(), Box<dyn Error>> {
+    allow_many_open_files();
     let ssh_config = ssh_config.map(path::absolute).transpose()?;
     let mut servers = Servers::new(ssh_config);
     let sources = addresses.iter();
@@ -103,6 +105,15 @@ pub(crate) fn serve(
     } else {
         Err(failures.join(", ").into())
     }
+}
+
+fn allow_many_open_files() {
+    let Rlimit { maximum, .. } = getrlimit(Resource::Nofile);
+    let highest = Rlimit {
+        current: maximum,
+        maximum,
+    };
+    let _ = setrlimit(Resource::Nofile, highest);
 }
 
 fn listen_to_signals(notices: Sender<Notice>) -> io::Result<()> {

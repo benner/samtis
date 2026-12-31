@@ -346,6 +346,7 @@ version = "0.1.0"
 dependencies = [
  "clap",
  "md-5",
+ "rustix",
  "samtis-core",
  "samtis-engine",
  "samtis-mount",

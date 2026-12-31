@@ -469,6 +469,24 @@ fn failed_disk_stops_only_its_image() {
 }
 
 #[test]
+fn many_images_do_not_run_out_of_open_files() {
+    let folder = TestFolder::new("many");
+    let images = (0..40).map(|number| folder.image(&format!("{number}.img"), 100).0);
+    let addresses: Vec<String> = images.collect();
+    let limited = "ulimit -S -n 64; exec \"$@\"";
+    let mut command = Command::new("sh");
+    command.args(["-c", limited, "sh", PROGRAM, "serve", "--folder"]);
+    command.arg(folder.images()).args(&addresses);
+    command.stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mount = folder.images().join("mount");
+    let mut program = Program::start(&mut command, mount);
+
+    program.wait_for("39.img: everything is saved");
+
+    assert_eq!(program.stop("-INT"), (Some(0), String::new()));
+}
+
+#[test]
 fn wrong_start_is_explained() {
     let folder = TestFolder::new("errors");
     let (address, _) = folder.image("disk.img", 100);
