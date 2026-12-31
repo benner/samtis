@@ -27,7 +27,9 @@ impl TestFolder {
     }
 
     fn data(&self) -> Vec<u8> {
-        fs::read(self.images().join("data/disk.img.partial")).unwrap()
+        let data = self.images().join("data");
+        let finished = fs::read(data.join("disk.img"));
+        finished.unwrap_or_else(|_| fs::read(data.join("disk.img.partial")).unwrap())
     }
 
     fn copy(&self, bytes: &[u8]) -> PathBuf {
@@ -105,6 +107,7 @@ fn whole_copy_includes_the_short_last_block() {
     let expected = "disk.img: 100% is here, get the rest with samtis serve";
     assert_eq!(lines.last().unwrap(), expected);
     assert_eq!(lines.len(), 101);
+    assert!(folder.images().join("data/disk.img").exists());
     assert!(folder.data() == content);
 }
 

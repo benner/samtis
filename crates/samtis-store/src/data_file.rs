@@ -34,8 +34,8 @@ impl DataFile {
         Ok(Self { file, size })
     }
 
-    pub(crate) fn open(path: &Path, size: u64) -> Result<Self, OpenError> {
-        let file = OpenOptions::new().read(true).write(true).open(path);
+    pub(crate) fn open(path: &Path, size: u64, is_writable: bool) -> Result<Self, OpenError> {
+        let file = OpenOptions::new().read(true).write(is_writable).open(path);
         let file = file.map_err(|error| match error.kind() {
             ErrorKind::NotFound => OpenError::DataMissing(path.to_path_buf()),
             _ => OpenError::at(path)(error),
@@ -68,6 +68,14 @@ impl DataFile {
 
     pub fn read(&self, offset: u64, bytes: &mut [u8]) -> io::Result<()> {
         self.file.read_exact_at(bytes, offset)
+    }
+
+    pub(crate) fn protect(&self) {
+        let _ = self.file.metadata().and_then(|state| {
+            let mut permissions = state.permissions();
+            permissions.set_readonly(true);
+            self.file.set_permissions(permissions)
+        });
     }
 
     pub fn sync(&self) -> io::Result<()> {

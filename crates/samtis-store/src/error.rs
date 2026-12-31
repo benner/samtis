@@ -10,6 +10,8 @@ pub enum OpenError {
         error: io::Error,
     },
     InvalidName(String),
+    ReservedName(String),
+    InTheWay(PathBuf),
     NameTaken(String),
     NoData(String),
     NotAMap(PathBuf),
@@ -49,6 +51,14 @@ impl Display for OpenError {
                 write!(formatter, "{path:?} cannot be locked: {error}")
             }
             Self::InvalidName(name) => write!(formatter, "{name:?} is not a file name"),
+            Self::ReservedName(name) => write!(
+                formatter,
+                "an image cannot be called {name:?}, samtis uses such names for its own files"
+            ),
+            Self::InTheWay(path) => write!(
+                formatter,
+                "{path:?} already exists, but the finished image gets this name, so move it away"
+            ),
             Self::NameTaken(name) => write!(formatter, "two images are called {name:?}"),
             Self::NoData(name) => write!(formatter, "the folder has no data of {name:?}"),
             Self::NotAMap(path) => write!(formatter, "{path:?} is not a map of samtis"),

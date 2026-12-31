@@ -266,7 +266,9 @@ fn random_reads_during_the_download_are_right_and_the_copy_is_equal() {
     });
     wait_until_saved(&events, size.div_ceil(BLOCK_SIZE) as usize);
 
-    let copy = fs::read(folder.images().join("data/disk.img.partial")).unwrap();
+    let data = folder.images().join("data");
+    let copy = fs::read(data.join("disk.img")).unwrap();
+    assert!(!data.join("disk.img.partial").exists());
     assert!(copy == original);
     assert!(fs::read(path).unwrap() == original);
 }
@@ -529,17 +531,83 @@ fn two_blocks_are_saved() {
 }
 
 #[test]
-fn data_is_synced_before_the_map_is_written() {
-    let folder = TestFolder::new("order");
+fn finished_image_gets_its_final_name() {
+    let folder = TestFolder::new("final-name");
+    let source = TestSource::new(20, Behavior::Works);
+    let data = folder.images().join("data");
+    let (engine, events) = folder.start(source.named());
+    engine.read(IMAGE, 0, 19 * BLOCK_SIZE).unwrap();
+    wait_until_saved(&events, 19);
+    assert!(data.join("test.img.partial").exists());
+    assert!(!data.join("test.img").exists());
+
+    engine.read(IMAGE, 19 * BLOCK_SIZE, 1).unwrap();
+    wait_until_saved(&events, 1);
+
+    assert!(!data.join("test.img.partial").exists());
+    let finished = fs::metadata(data.join("test.img")).unwrap();
+    assert!(finished.permissions().readonly());
+    let everything = engine.read(IMAGE, 0, 20 * BLOCK_SIZE).unwrap();
+    assert!(everything == *source.bytes);
+    drop(engine);
+    let (engine, _events) = folder.start(source.named());
+    let again = engine.read(IMAGE, 0, 20 * BLOCK_SIZE).unwrap();
+    assert!(again == *source.bytes);
+}
+
+#[test]
+fn final_name_that_was_taken_meanwhile_is_not_overwritten() {
+    let folder = TestFolder::new("taken-name");
+    let source = TestSource::new(3, Behavior::Works);
+    let (engine, events) = folder.start(source.named());
+    let finished = folder.images().join("data/test.img");
+    fs::write(&finished, "mine").unwrap();
+
+    engine.read(IMAGE, 0, 3 * BLOCK_SIZE).unwrap();
+    let has_failed = |event: Event| matches!(event.kind, EventKind::DiskFailed { .. });
+    while !has_failed(events.recv_timeout(PATIENCE).unwrap()) {}
+
+    let failure = engine.failure(IMAGE).unwrap();
+    assert!(failure.ends_with("test.img\" already exists"), "{failure}");
+    assert_eq!(fs::read(&finished).unwrap(), b"mine");
+}
+
+fn system_calls(folder: &TestFolder, calls: &str, test: &str) -> String {
     let list = folder.0.join("calls");
     let mut command = Command::new("strace");
-    command.args(["-f", "-y", "-e", "trace=pwrite64,fdatasync", "-o"]);
+    command.args(["-f", "-y", "-e", &format!("trace={calls}"), "-o"]);
     command.arg(&list).arg(env::current_exe().unwrap());
-    let output = command.args(["--exact", "tests::two_blocks_are_saved"]);
-    let output = output.output().expect("strace is installed");
+    let output = command.args(["--exact", test]).output();
+    let output = output.expect("strace is installed");
     assert!(output.status.success(), "{output:?}");
+    fs::read_to_string(list).unwrap()
+}
 
-    let list = fs::read_to_string(list).unwrap();
+#[test]
+fn map_is_synced_before_the_final_name() {
+    let folder = TestFolder::new("order-of-names");
+    let test = "tests::finished_image_gets_its_final_name";
+    let list = system_calls(&folder, "/fdatasync|fsync|rename.*", test);
+
+    let position = |text: &str| list.lines().position(|line| line.contains(text)).unwrap();
+    let last = |text: &str| {
+        list.lines().count()
+            - 1
+            - list
+                .lines()
+                .rev()
+                .position(|line| line.contains(text))
+                .unwrap()
+    };
+    let renamed = position("test.img.partial\"");
+    assert!(last("test.img.map>") < renamed, "{list}");
+    assert!(last("/data>") > renamed, "{list}");
+}
+
+#[test]
+fn data_is_synced_before_the_map_is_written() {
+    let folder = TestFolder::new("order");
+    let list = system_calls(&folder, "pwrite64,fdatasync", "tests::two_blocks_are_saved");
     let call = |line: &str| {
         let (_, call) = line.split_once(' ')?;
         let (name, rest) = call.trim_start().split_once('(')?;
