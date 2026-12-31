@@ -22,7 +22,7 @@ impl Progress {
 
 pub(crate) struct Report {
     images: Vec<Progress>,
-    lost_lines: BTreeMap<String, ImageId>,
+    lost_lines: BTreeMap<String, Option<ImageId>>,
 }
 
 impl Report {
@@ -50,7 +50,8 @@ impl Report {
 
     pub(crate) fn line(&mut self, event: &EventKind, reason: Option<String>) -> Option<String> {
         if let EventKind::DiskFailed { image, .. } = event {
-            self.lost_lines.retain(|_, speaker| speaker != image);
+            self.lost_lines
+                .retain(|_, speaker| *speaker != Some(*image));
             return Some(self.failed_disk(*image, &reason.unwrap_or_default()));
         }
         match event {
@@ -64,6 +65,15 @@ impl Report {
                 );
             }
             _ => {}
+        }
+        if let EventKind::ConnectFailed { image, pause } = event {
+            let of_file = reason.as_deref().and_then(|reason| {
+                let name = &self.images[image.0].name;
+                reason.strip_prefix(name)?.strip_prefix(": ")
+            });
+            if let Some(problem) = of_file {
+                return Some(self.about_file(*image, pause.as_secs(), problem));
+            }
         }
         let because = reason.map_or_else(String::new, |reason| format!(": {reason}"));
         let (image, text) = match event {
@@ -101,8 +111,7 @@ impl Report {
                 image, lost_for, ..
             } => {
                 let name = &self.images[image.0].line_name;
-                let is_speaker = self.lost_lines.get(name) == Some(image);
-                is_speaker.then(|| self.lost_lines.remove(name))?;
+                self.lost_lines.remove(name)?;
                 return Some(format!(
                     "{name}: connected again after {} s",
                     lost_for.as_secs()
@@ -115,8 +124,18 @@ impl Report {
 
     fn about_line(&mut self, image: ImageId, text: &str) -> Option<String> {
         let name = &self.images[image.0].line_name;
-        let speaker = self.lost_lines.entry(name.clone()).or_insert(image);
-        (*speaker == image).then(|| format!("{name}: {text}"))
+        let speaker = self.lost_lines.entry(name.clone()).or_default();
+        (*speaker.get_or_insert(image) == image).then(|| format!("{name}: {text}"))
+    }
+
+    fn about_file(&mut self, image: ImageId, pause: u64, problem: &str) -> String {
+        let Progress {
+            name, line_name, ..
+        } = &self.images[image.0];
+        if let Some(speaker) = self.lost_lines.get_mut(line_name) {
+            *speaker = None;
+        }
+        format!("{name}: cannot be opened, next try in {pause} s: {problem}")
     }
 
     pub(crate) fn failed_disk(&self, image: ImageId, error: &str) -> String {
@@ -279,5 +298,50 @@ mod tests {
         assert_eq!(once, [is_lost, has_failed, is_back]);
         assert_eq!(only_c_fails, [is_lost, is_back, has_failed, is_back]);
         assert_eq!([&without_d[0], &without_d[2]], [is_lost, has_failed]);
+    }
+
+    #[test]
+    fn file_that_cannot_be_opened_speaks_only_for_itself() {
+        let images = ["C.img", "D.img"].map(|name| image(name, BLOCK_SIZE, 0));
+        let mut report = Report::new(images.iter());
+        let [c, d] = [0, 1].map(ImageId);
+        let lost = |image| EventKind::LineLost { image, blocks: 0 };
+        let failed = |image| EventKind::ConnectFailed {
+            image,
+            pause: Duration::from_secs(2),
+        };
+        let restored = |image| EventKind::LineRestored {
+            image,
+            lost_for: Duration::from_secs(3),
+            attempts: 1,
+        };
+        let events = [
+            (lost(c), None),
+            (lost(d), None),
+            (failed(c), Some("C.img: no such file")),
+            (restored(d), None),
+            (failed(c), Some("C.img: no such file")),
+            (lost(d), None),
+            (failed(c), Some("ssh ended")),
+            (failed(d), Some("ssh ended")),
+            (restored(d), None),
+        ];
+
+        let lines: Vec<_> = events
+            .iter()
+            .filter_map(|(event, reason)| report.line(event, reason.map(str::to_string)))
+            .collect();
+
+        let cannot_open = "C.img: cannot be opened, next try in 2 s: no such file";
+        let expected = [
+            "server: the line is lost",
+            cannot_open,
+            "server: connected again after 3 s",
+            cannot_open,
+            "server: the line is lost",
+            "server: no connection, next try in 2 s: ssh ended",
+            "server: connected again after 3 s",
+        ];
+        assert_eq!(lines, expected);
     }
 }

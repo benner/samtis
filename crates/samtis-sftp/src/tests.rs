@@ -870,10 +870,10 @@ fn only_files_of_the_same_user_host_and_port_share_a_server() {
     assert!(Arc::ptr_eq(&first, &server_of("sftp://me@server/b")));
     for (other, name) in [
         ("sftp://server/a", "server"),
-        ("sftp://me@other/a", "other"),
-        ("sftp://me@server:22/a", "server:22"),
-        ("sftp://me@[::1]:22/a", "[::1]:22"),
-        ("sftp://me@[::1]/a", "::1"),
+        ("sftp://me@other/a", "me@other"),
+        ("sftp://me@server:22/a", "me@server:22"),
+        ("sftp://me@[::1]:22/a", "me@[::1]:22"),
+        ("sftp://me@[::1]/a", "me@::1"),
     ] {
         let source = servers.file(other).unwrap();
         assert!(!Arc::ptr_eq(&first, &source.server), "{other}");
