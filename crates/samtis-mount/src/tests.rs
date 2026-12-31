@@ -19,6 +19,7 @@ use crate::{Access, Mount};
 const SETTINGS: Settings = Settings {
     on_line_loss: OnLineLoss::Fail,
     keep_free: 0,
+    speed_limit: None,
     accept_changed_files: false,
     pause_between_checks: Duration::from_secs(60),
 };

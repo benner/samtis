@@ -1,4 +1,5 @@
 use std::collections::BTreeSet;
+use std::num::NonZeroU64;
 use std::sync::LazyLock;
 use std::thread;
 use std::time::Duration;
@@ -449,6 +450,55 @@ fn background_that_goes_on_during_a_pause_is_found() {
 }
 
 #[test]
+fn background_is_as_fast_as_its_limit_and_not_faster() {
+    let conditions = Conditions {
+        in_background: true,
+        speed_limit: NonZeroU64::new(BLOCK_SIZE / 2),
+        ..one_image(&[], None)
+    };
+
+    let report = run_in(&conditions, 1, &mut Core::new(&[])).unwrap();
+
+    let requested = report.events.iter().filter_map(|event| match event.kind {
+        EventKind::BackgroundRequested { first, count, .. } => {
+            Some((event.at, first.number, count))
+        }
+        _ => None,
+    });
+    let expected = (0..10).map(|number| (Duration::from_secs(2 * number), number, 1));
+    assert!(requested.eq(expected));
+}
+
+#[test]
+fn background_that_ignores_its_limit_is_found() {
+    struct Deaf(Core);
+    impl Program for Deaf {
+        fn start(&mut self, image_sizes: &[u64], saved: Vec<Block>) {
+            self.0.start(image_sizes, saved);
+        }
+
+        fn handle(&mut self, now: Duration, input: Input) -> Step {
+            match input {
+                Input::LimitBackground(_) => Step::default(),
+                _ => self.0.handle(now, input),
+            }
+        }
+    }
+    let conditions = Conditions {
+        in_background: true,
+        speed_limit: NonZeroU64::new(500_000),
+        ..one_image(&[], None)
+    };
+
+    let failure = run_in(&conditions, 1, &mut Deaf(Core::new(&[]))).unwrap_err();
+
+    assert!(
+        matches!(failure.problem, Problem::BackgroundTooFast(_)),
+        "{failure:?}"
+    );
+}
+
+#[test]
 fn missing_event_about_a_pause_is_found() {
     let problem = problem_with(|_, step| {
         step.events
@@ -826,6 +876,7 @@ fn run_follows_the_given_conditions() {
         gone_at_a_reconnect: Vec::new(),
         low_space: Vec::new(),
         pauses: Vec::new(),
+        speed_limit: None,
         failures: Vec::new(),
         disk_failures: Vec::new(),
         stop: None,
@@ -1072,6 +1123,7 @@ fn one_image(reads: &[(u64, u64, u64)], crash: Option<(u64, Crash)>) -> Conditio
         gone_at_a_reconnect: Vec::new(),
         low_space: Vec::new(),
         pauses: Vec::new(),
+        speed_limit: None,
         failures: Vec::new(),
         disk_failures: Vec::new(),
         stop: None,

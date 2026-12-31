@@ -41,6 +41,7 @@ impl Background {
         now: Duration,
         next: &mut u64,
         block_count: u64,
+        largest_piece_blocks: u64,
         is_missing: impl Fn(u64) -> bool,
     ) -> Option<Range<u64>> {
         if now - self.round_trip_since >= ROUND_TRIP_INTERVAL && self.shortest_round_trip.is_some()
@@ -52,7 +53,9 @@ impl Background {
             self.round_trip_since = now;
         }
         let window = self.window_blocks();
-        let largest = (window / 4).min(LARGEST_PIECE_BLOCKS);
+        let largest = (window / 4)
+            .min(LARGEST_PIECE_BLOCKS)
+            .min(largest_piece_blocks);
         if self.blocks_not_written + largest > window {
             return None;
         }

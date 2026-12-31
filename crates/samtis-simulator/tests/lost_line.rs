@@ -40,6 +40,7 @@ fn conditions(cuts: &[(u64, u64)]) -> Conditions {
         gone_at_a_reconnect: Vec::new(),
         low_space: Vec::new(),
         pauses: Vec::new(),
+        speed_limit: None,
         failures: Vec::new(),
         disk_failures: Vec::new(),
         stop: None,

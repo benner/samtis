@@ -1,13 +1,14 @@
 use std::error::Error;
 use std::fmt::{self, Display, Formatter};
 use std::io;
+use std::num::NonZeroU64;
 use std::path::Path;
 use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
-use samtis_core::{Block, Core, ImageId};
+use samtis_core::{Block, Core, ImageId, Input};
 use samtis_store::{DataFile, Folder, OpenError};
 
 use crate::earlier_data::is_from;
@@ -68,6 +69,7 @@ impl OnLineLoss {
 pub struct Settings {
     pub on_line_loss: OnLineLoss,
     pub keep_free: u64,
+    pub speed_limit: Option<NonZeroU64>,
     pub accept_changed_files: bool,
     pub pause_between_checks: Duration,
 }
@@ -189,7 +191,10 @@ impl Engine {
             });
         }
         let sizes: Vec<u64> = images.iter().map(|shared| shared.image.size).collect();
-        let core = settings.on_line_loss.apply(Core::resume(&sizes, saved));
+        let mut core = settings.on_line_loss.apply(Core::resume(&sizes, saved));
+        if let Some(limit) = settings.speed_limit {
+            core.handle(Duration::ZERO, Input::LimitBackground(limit));
+        }
         let space = folder.free_space().map_err(StartError::Store)?;
         let space_is_low = Box::new(move || {
             let free = space.bytes();
@@ -351,6 +356,7 @@ mod tests {
         let settings = Settings {
             on_line_loss: OnLineLoss::Fail,
             keep_free: 0,
+            speed_limit: None,
             accept_changed_files: false,
             pause_between_checks: Duration::from_secs(60),
         };

@@ -9,6 +9,7 @@ use crate::lost_line::LostLine;
 use crate::rejections::Verdict;
 use crate::silence::Silence;
 use crate::space::Space;
+use crate::speed_limit::SpeedLimit;
 use crate::{Action, Block, EventKind, ImageId, Input, READ_TIME_LIMIT, ReadId, Step, Waited};
 
 #[derive(Debug, Eq, PartialEq)]
@@ -53,6 +54,7 @@ pub struct Core {
     pending_reads: BTreeMap<ReadId, PendingRead>,
     background: Option<Background>,
     space: Space,
+    speed_limit: SpeedLimit,
     read_time_limit: Option<Duration>,
     is_stopping: bool,
 }
@@ -77,6 +79,7 @@ impl Core {
             pending_reads: BTreeMap::new(),
             background: None,
             space: Space::default(),
+            speed_limit: SpeedLimit::default(),
             read_time_limit: Some(READ_TIME_LIMIT),
             is_stopping: false,
         }
@@ -110,6 +113,7 @@ impl Core {
                     self.space.checked(now, is_low, &mut step);
                 }
             }
+            Input::LimitBackground(limit) => self.speed_limit.bytes_per_second = Some(limit),
             Input::Pause(image) => self.set_paused(now, image, true, &mut step),
             Input::Resume(image) => self.set_paused(now, image, false, &mut step),
             Input::BlockFetched(block) => self.block_fetched(now, block, &mut step),
@@ -312,10 +316,16 @@ impl Core {
                 number,
             };
             let mut next = image.next_in_background;
-            while let Some(piece) = background.next_piece(now, &mut next, block_count, |number| {
-                let block = numbered(number);
-                image.is_open(block) && !self.pending_blocks.contains_key(&block)
-            }) {
+            loop {
+                let is_missing = |number| {
+                    let block = numbered(number);
+                    image.is_open(block) && !self.pending_blocks.contains_key(&block)
+                };
+                let largest = self.speed_limit.largest_piece_blocks(now);
+                let piece = background.next_piece(now, &mut next, block_count, largest, is_missing);
+                let Some(piece) = piece else {
+                    break;
+                };
                 let first = numbered(piece.start);
                 let count = piece.end - piece.start;
                 for block in piece.map(numbered) {
@@ -331,6 +341,7 @@ impl Core {
                 }
                 step.actions
                     .push(Action::FetchInBackground { first, count });
+                self.speed_limit.requested(now, count, step);
                 image
                     .silence
                     .blocks_requested(now, first.number..first.number + count, step);

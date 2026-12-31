@@ -1,4 +1,5 @@
 use alloc::vec::Vec;
+use core::num::NonZeroU64;
 use core::time::Duration;
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
@@ -33,6 +34,7 @@ pub enum Input {
     ConnectFailed(ImageId),
     ImageFailed(ImageId),
     DiskFailed(ImageId),
+    LimitBackground(NonZeroU64),
     Pause(ImageId),
     Resume(ImageId),
     SpaceChecked {

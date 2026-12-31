@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::mem;
+use std::num::NonZeroU64;
 use std::ops::Range;
 use std::time::Duration;
 
@@ -114,6 +115,7 @@ struct World {
     telemetry: Telemetry,
     longest_extra_delay: Duration,
     in_background: bool,
+    speed_limit: Option<NonZeroU64>,
     bad_answers: BTreeMap<Block, u32>,
     lost_answers: BTreeSet<Block>,
     stalls: BTreeMap<Block, u32>,
@@ -158,6 +160,7 @@ impl World {
             telemetry: Telemetry::new(conditions.fastest_measured_speed()),
             longest_extra_delay: conditions.longest_extra_delay,
             in_background: conditions.in_background,
+            speed_limit: conditions.speed_limit,
             bad_answers: conditions
                 .bad_blocks
                 .iter()
@@ -341,7 +344,10 @@ impl World {
             }
             Input::Pause(image) => self.checker.set_paused(image, true),
             Input::Resume(image) => self.checker.set_paused(image, false),
-            Input::StartBackground | Input::LineAlive(_) | Input::Woke => {}
+            Input::LimitBackground(_)
+            | Input::StartBackground
+            | Input::LineAlive(_)
+            | Input::Woke => {}
         }
         Ok(())
     }
@@ -475,6 +481,9 @@ impl World {
         let sizes: Vec<u64> = self.images.iter().map(Image::size).collect();
         program.start(&sizes, self.map().into_iter().collect());
         self.checker.reads_may_fail = !program.waits_for_lost_lines();
+        if let Some(limit) = self.speed_limit {
+            self.schedule(self.now, Input::LimitBackground(limit));
+        }
         if self.in_background {
             self.schedule(self.now, Input::StartBackground);
         }
