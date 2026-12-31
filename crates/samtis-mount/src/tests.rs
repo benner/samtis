@@ -10,9 +10,13 @@ use std::thread;
 use std::time::Duration;
 
 use samtis_core::BLOCK_SIZE;
-use samtis_engine::{Answers, Engine, Line, LocalFile, NamedSource, OnLineLoss, Source};
+use samtis_engine::{Answers, Engine, Line, LocalFile, NamedSource, OnLineLoss, Settings, Source};
 
 use crate::{Access, Mount};
+
+const SETTINGS: Settings = Settings {
+    on_line_loss: OnLineLoss::Fail,
+};
 
 struct TestFolder(PathBuf);
 
@@ -32,7 +36,7 @@ impl TestFolder {
         let engine = Engine::start(
             &self.0.join("images"),
             sources,
-            OnLineLoss::Fail,
+            SETTINGS,
             Box::new(|_, _| {}),
         );
         Arc::new(engine.unwrap())

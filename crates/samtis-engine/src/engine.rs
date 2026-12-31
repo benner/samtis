@@ -62,6 +62,11 @@ impl OnLineLoss {
     }
 }
 
+#[derive(Clone, Copy, Debug)]
+pub struct Settings {
+    pub on_line_loss: OnLineLoss,
+}
+
 struct SharedImage {
     image: Image,
     data: Arc<DataFile>,
@@ -79,7 +84,7 @@ impl Engine {
     pub fn start(
         path: &Path,
         sources: Vec<NamedSource>,
-        on_line_loss: OnLineLoss,
+        settings: Settings,
         listener: Listener,
     ) -> Result<Self, StartError> {
         let mut folder = Folder::open(path).map_err(StartError::Store)?;
@@ -160,7 +165,7 @@ impl Engine {
             });
         }
         let sizes: Vec<u64> = images.iter().map(|shared| shared.image.size).collect();
-        let core = on_line_loss.apply(Core::resume(&sizes, saved));
+        let core = settings.on_line_loss.apply(Core::resume(&sizes, saved));
         let mut event_loop = EventLoop::new(core, states, messages.clone(), listener);
         let mut threads = vec![thread::spawn(move || event_loop.run(&waiting))];
         threads.extend(workers);
@@ -289,7 +294,10 @@ mod tests {
                 source: Box::new(LocalFile::new(&path.join("source")).unwrap()),
             },
         ];
-        let engine = Engine::start(&path, sources, OnLineLoss::Fail, Box::new(|_, _| {})).unwrap();
+        let settings = Settings {
+            on_line_loss: OnLineLoss::Fail,
+        };
+        let engine = Engine::start(&path, sources, settings, Box::new(|_, _| {})).unwrap();
         let (fails, works) = (ImageId(0), ImageId(1));
 
         let waiting = thread::scope(|scope| {

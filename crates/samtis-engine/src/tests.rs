@@ -12,11 +12,14 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::earlier_data::is_from;
-use crate::{Answers, Engine, Line, LocalFile, NamedSource, OnLineLoss, Source};
+use crate::{Answers, Engine, Line, LocalFile, NamedSource, OnLineLoss, Settings, Source};
 use samtis_core::{BLOCK_SIZE, Event, EventKind, ImageId};
 use samtis_store::Folder;
 
 const IMAGE: ImageId = ImageId(0);
+const SETTINGS: Settings = Settings {
+    on_line_loss: OnLineLoss::Fail,
+};
 const PATIENCE: Duration = Duration::from_secs(20);
 
 struct TestFolder(PathBuf);
@@ -44,23 +47,12 @@ impl TestFolder {
         let listener = move |event, _: Option<&str>| {
             let _ = events.send(event);
         };
-        let engine = Engine::start(
-            &self.images(),
-            sources,
-            OnLineLoss::Fail,
-            Box::new(listener),
-        )
-        .unwrap();
+        let engine = Engine::start(&self.images(), sources, SETTINGS, Box::new(listener)).unwrap();
         (engine, received)
     }
 
     fn error(&self, sources: Vec<NamedSource>) -> String {
-        let result = Engine::start(
-            &self.images(),
-            sources,
-            OnLineLoss::Fail,
-            Box::new(|_, _| {}),
-        );
+        let result = Engine::start(&self.images(), sources, SETTINGS, Box::new(|_, _| {}));
         result.err().unwrap().to_string()
     }
 }
@@ -449,7 +441,7 @@ fn events_come_with_the_reason() {
     let engine = Engine::start(
         &folder.images(),
         source.named(),
-        OnLineLoss::Fail,
+        SETTINGS,
         Box::new(listener),
     )
     .unwrap();

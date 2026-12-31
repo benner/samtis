@@ -11,6 +11,7 @@ use std::io::{self, Write};
 use std::process::ExitCode;
 
 use clap::Parser;
+use samtis_engine::Settings;
 use samtis_mount::Access;
 
 use crate::arguments::{Arguments, Command};
@@ -42,11 +43,14 @@ fn run(command: Command) -> Result<(), Box<dyn Error>> {
             } else {
                 Access::Owner
             };
+            let settings = Settings {
+                on_line_loss: on_line_loss.into(),
+            };
             serve::serve(
                 &folder,
                 &mount,
                 access,
-                on_line_loss.into(),
+                settings,
                 ssh_config.as_deref(),
                 list.as_deref(),
                 &addresses,

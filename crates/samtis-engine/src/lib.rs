@@ -10,7 +10,7 @@ mod source;
 mod tests;
 mod worker;
 
-pub use engine::{Engine, Image, OnLineLoss, StartError};
+pub use engine::{Engine, Image, OnLineLoss, Settings, StartError};
 pub use event_loop::Listener;
 pub use first_size::FirstSize;
 pub use import::{ImportError, Imported, import};
