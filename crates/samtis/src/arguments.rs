@@ -1,3 +1,4 @@
+use std::num::NonZeroU32;
 use std::path::PathBuf;
 
 use clap::{Parser, Subcommand, ValueEnum};
@@ -64,6 +65,12 @@ pub(crate) enum Command {
             help = "Free disk space at which the background download waits"
         )]
         keep_free: u32,
+        #[arg(
+            long,
+            value_name = "MIB",
+            help = "Largest speed of the background download per second, for all images together"
+        )]
+        speed_limit: Option<NonZeroU32>,
         #[arg(
             long,
             help = "Goes on with saved data although the time of the original is different now"

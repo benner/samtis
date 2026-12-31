@@ -175,6 +175,17 @@ not taken over when it begins or ends with a zero byte, or has an empty
 512-byte sector inside. Such blocks are downloaded again. For a disk image with
 much empty space that can be a large part.
 
+### Leave room on the line for others
+
+```sh
+samtis serve --folder ~/case-7 --speed-limit 2 \
+    sftp://anna@server/evidence/disk_C.img
+```
+
+The background download then takes at most 2 MiB per second, for all images
+together. What your tools read is not limited and not counted. To change the
+limit, stop SAMTIS and start it again, it goes on where it was.
+
 ### Check the finished file
 
 After `everything is saved`, stop `samtis serve` and get the checksums:

@@ -6,7 +6,7 @@ use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
 use std::process::{self, Child, Command, Output, Stdio};
 use std::thread;
-use std::time::{Duration, UNIX_EPOCH};
+use std::time::{Duration, Instant, UNIX_EPOCH};
 
 const PROGRAM: &str = env!("CARGO_BIN_EXE_samtis");
 
@@ -493,6 +493,22 @@ fn changed_original_is_used_only_when_that_is_accepted() {
     assert!(refused.contains(expected), "{refused}");
     assert!(refused.contains("--accept-changed-files"), "{refused}");
     assert!(accepted == content);
+    assert_eq!(program.stop("-INT"), (Some(0), String::new()));
+}
+
+#[test]
+fn background_is_not_faster_than_the_speed_limit() {
+    let folder = TestFolder::new("speed-limit");
+    let (address, content) = folder.image("disk.img", 2_000_000);
+    let mut command = folder.command(&["--speed-limit", "1", &address]);
+    let started = Instant::now();
+    let mut program = Program::start(&mut command, folder.images().join("mount"));
+
+    program.wait_for("everything is saved");
+    let elapsed = started.elapsed();
+
+    assert!(elapsed >= Duration::from_millis(1750), "{elapsed:?}");
+    assert!(fs::read(folder.mounted("disk.img")).unwrap() == content);
     assert_eq!(program.stop("-INT"), (Some(0), String::new()));
 }
 

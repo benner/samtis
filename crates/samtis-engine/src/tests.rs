@@ -2,6 +2,7 @@ use std::env;
 use std::ffi::OsStr;
 use std::fs;
 use std::io;
+use std::num::NonZeroU64;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
@@ -22,6 +23,7 @@ const IMAGE: ImageId = ImageId(0);
 const SETTINGS: Settings = Settings {
     on_line_loss: OnLineLoss::Fail,
     keep_free: 0,
+    speed_limit: None,
     accept_changed_files: false,
     pause_between_checks: Duration::from_secs(60),
 };
@@ -784,6 +786,35 @@ fn background_waits_when_the_disk_is_nearly_full_and_reads_work() {
 
     assert!(bytes == source.block(19));
     assert!(source.requested().len() < 20);
+}
+
+#[test]
+fn background_keeps_to_the_speed_limit_and_reads_do_not() {
+    let folder = TestFolder::new("speed-limit");
+    let source = TestSource::new(20, Behavior::Works);
+    let settings = Settings {
+        speed_limit: NonZeroU64::new(BLOCK_SIZE),
+        ..SETTINGS
+    };
+    let engine = Engine::start(
+        &folder.images(),
+        source.named(),
+        settings,
+        Box::new(|_, _| {}),
+    );
+    let engine = engine.unwrap();
+
+    let started = Instant::now();
+    engine.start_background();
+    engine.read(IMAGE, 5 * BLOCK_SIZE, 10 * BLOCK_SIZE).unwrap();
+    thread::sleep(Duration::from_millis(1100));
+    let in_background = source.requested().len() - 10;
+
+    let seconds = started.elapsed().as_secs() as usize;
+    assert!(
+        (2..=seconds + 1).contains(&in_background),
+        "{in_background}"
+    );
 }
 
 #[test]

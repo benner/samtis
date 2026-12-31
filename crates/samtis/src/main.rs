@@ -11,6 +11,7 @@ mod verify;
 
 use std::error::Error;
 use std::io::{self, Write};
+use std::num::NonZeroU64;
 use std::process::ExitCode;
 use std::time::Duration;
 
@@ -21,6 +22,7 @@ use samtis_mount::Access;
 use crate::arguments::{Arguments, Command};
 
 const PAUSE_BETWEEN_CHECKS: Duration = Duration::from_secs(60);
+const MEBIBYTE: NonZeroU64 = NonZeroU64::new(1024 * 1024).unwrap();
 const GIBIBYTE: u64 = 1024 * 1024 * 1024;
 
 fn main() -> ExitCode {
@@ -41,6 +43,7 @@ fn run(command: Command) -> Result<(), Box<dyn Error>> {
             allow_root,
             on_line_loss,
             keep_free,
+            speed_limit,
             accept_changed_files,
             ssh_config,
             list,
@@ -55,6 +58,8 @@ fn run(command: Command) -> Result<(), Box<dyn Error>> {
             let settings = Settings {
                 on_line_loss: on_line_loss.into(),
                 keep_free: u64::from(keep_free) * GIBIBYTE,
+                speed_limit: speed_limit
+                    .map(|limit| NonZeroU64::from(limit).saturating_mul(MEBIBYTE)),
                 accept_changed_files,
                 pause_between_checks: PAUSE_BETWEEN_CHECKS,
             };
