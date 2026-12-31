@@ -190,6 +190,8 @@ sudo losetup --detach /dev/loop0
 - `server: no connection, next try in 8 s`: nothing to do, it goes on trying. The
   reason is at the end of the line. The message is about all files of that
   server.
+- `disk_C.img: cannot be opened, next try in 8 s`: the server answers, but this
+  file is gone, not readable or has another size. The other files go on.
 - `the source does not deliver the data at byte ...`: reads of that place fail.
   The block is tried once more at the end.
 - `cannot save data`: the local disk is full or broken. Make space and start
