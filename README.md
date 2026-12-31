@@ -221,16 +221,19 @@ case-7/
     └── disk_D.img
 ```
 
-Only you can read `data`. The file is as large as the downloaded part, and
-blocks full of zeros take no space.
+Only you can read `data`. `ls` shows the full size of the image from the start,
+but the file takes only the space of the downloaded part, see `du`. Blocks full
+of zeros take no space.
 
 Do not use a `.partial` file directly: missing parts look like zeros there. When
 the last block is saved, the file loses this ending and becomes read-only. Then
 any tool can use it without SAMTIS. An image with unreadable places stays
 `.partial`.
 
-If a file with the final name is already in `data`, it is not overwritten.
-SAMTIS stops with an error, and you can move the file away.
+If a file with the final name is already in `data`, it is not overwritten, and
+SAMTIS does not start. If it appears during the download, you see `cannot save
+data` at the end, and the last part of the image cannot be read. Nothing is
+lost: move that file away and start again.
 
 ## What it cannot do yet
 
