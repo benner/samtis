@@ -62,7 +62,13 @@ pub(crate) enum Command {
         )]
         ssh_config: Option<PathBuf>,
         #[arg(
-            required = true,
+            long,
+            value_name = "FILE",
+            help = "Text file with one address per line; empty lines and lines with # are skipped"
+        )]
+        list: Option<PathBuf>,
+        #[arg(
+            required_unless_present = "list",
             value_name = "ADDRESS",
             help = ADDRESS_HELP
         )]

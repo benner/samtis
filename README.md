@@ -76,6 +76,20 @@ Give several addresses to get several images. Their file names must differ. All
 files of one server share one `ssh` connection, so a set of 176 files is fine
 too.
 
+For many files, write the addresses to a text file, one per line:
+
+```text
+# laptop, disk C
+sftp://laptop/F:/case-7/disk_C.ad1
+sftp://laptop/F:/case-7/disk_C.ad2
+```
+
+```sh
+samtis serve --folder ~/case-7 --list ~/case-7-files
+```
+
+Empty lines and lines that start with `#` are skipped.
+
 SAMTIS uses your own `ssh`, so its config, keys and jump hosts work as usual. It
 never asks for a password: `ssh anna@server` must work without one first, with a
 key or an agent.

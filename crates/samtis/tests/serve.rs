@@ -469,6 +469,57 @@ fn failed_disk_stops_only_its_image() {
 }
 
 #[test]
+fn addresses_can_come_from_a_list() {
+    let folder = TestFolder::new("list");
+    let [c, d, e] = ["C.img", "D 1.img", "E.img"].map(|name| folder.image(name, 100).0);
+    let list = folder.0.join("list");
+    let text = format!("\u{feff}# case 7\r\n{c}\r\n\r\n  # later: F.img\n  {d}  ");
+    fs::write(&list, text).unwrap();
+    let mut command = folder.command(&["--list", list.to_str().unwrap(), &e]);
+    let mount = folder.images().join("mount");
+    let mut program = Program::start(&mut command, mount.clone());
+
+    program.wait_for("E.img: 0% is here");
+
+    let names = fs::read_dir(mount).unwrap();
+    let names = names.map(|entry| entry.unwrap().file_name().into_string().unwrap());
+    let mut names: Vec<String> = names.collect();
+    names.sort();
+    assert_eq!(names, ["C.img", "D 1.img", "E.img"]);
+    assert_eq!(program.stop("-INT"), (Some(0), String::new()));
+}
+
+#[test]
+fn wrong_list_is_explained() {
+    let folder = TestFolder::new("wrong-list");
+    let list = folder.0.join("list");
+    let list = list.to_str().unwrap();
+    let error = || folder.error(&["--list", list]);
+
+    let missing = error();
+    fs::write(list, "\n# nothing\n").unwrap();
+    let empty = error();
+    fs::write(
+        list,
+        "\nfile:///dev/null/a.img\nsftp://me:secret@server/a.img",
+    )
+    .unwrap();
+    let wrong = error();
+    fs::write(list, "\n\nsftp://me:secret@server/a.img").unwrap();
+    let password = error();
+
+    assert!(
+        missing.starts_with(&format!("samtis: {list}: No such file")),
+        "{missing}"
+    );
+    assert_eq!(empty, "samtis: the list has no addresses\n");
+    let expected = format!("samtis: {list}: line 2: file:///dev/null/a.img: Not a directory");
+    assert!(wrong.starts_with(&expected), "{wrong}");
+    let expected = format!("samtis: {list}: line 3: a password in the address is not supported");
+    assert!(password.starts_with(&expected), "{password}");
+}
+
+#[test]
 fn many_images_do_not_run_out_of_open_files() {
     let folder = TestFolder::new("many");
     let images = (0..40).map(|number| folder.image(&format!("{number}.img"), 100).0);

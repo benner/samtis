@@ -33,6 +33,7 @@ fn run(command: Command) -> Result<(), Box<dyn Error>> {
             allow_root,
             on_line_loss,
             ssh_config,
+            list,
             addresses,
         } => {
             let mount = mount.unwrap_or_else(|| folder.join("mount"));
@@ -47,6 +48,7 @@ fn run(command: Command) -> Result<(), Box<dyn Error>> {
                 access,
                 on_line_loss.into(),
                 ssh_config.as_deref(),
+                list.as_deref(),
                 &addresses,
             )
         }
