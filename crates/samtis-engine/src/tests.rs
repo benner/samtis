@@ -19,6 +19,7 @@ use samtis_store::Folder;
 const IMAGE: ImageId = ImageId(0);
 const SETTINGS: Settings = Settings {
     on_line_loss: OnLineLoss::Fail,
+    keep_free: 0,
 };
 const PATIENCE: Duration = Duration::from_secs(20);
 
@@ -545,6 +546,35 @@ fn finished_image_gets_its_final_name() {
     let (engine, _events) = folder.start(source.named());
     let again = engine.read(IMAGE, 0, 20 * BLOCK_SIZE).unwrap();
     assert!(again == *source.bytes);
+}
+
+#[test]
+fn background_waits_when_the_disk_is_nearly_full_and_reads_work() {
+    let folder = TestFolder::new("low-space");
+    let source = TestSource::new(20, Behavior::Works);
+    let (events, received) = channel();
+    let listener = move |event: Event, _: Option<&str>| {
+        let _ = events.send(event.kind);
+    };
+    let settings = Settings {
+        keep_free: u64::MAX,
+        ..SETTINGS
+    };
+    let engine = Engine::start(
+        &folder.images(),
+        source.named(),
+        settings,
+        Box::new(listener),
+    );
+    let engine = engine.unwrap();
+
+    engine.start_background();
+    while received.recv_timeout(PATIENCE).unwrap() != EventKind::SpaceIsLow {}
+    let bytes = engine.read(IMAGE, 19 * BLOCK_SIZE, BLOCK_SIZE).unwrap();
+    engine.stop();
+
+    assert!(bytes == source.block(19));
+    assert!(source.requested().len() < 20);
 }
 
 #[test]

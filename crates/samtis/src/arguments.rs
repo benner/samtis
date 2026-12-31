@@ -57,6 +57,13 @@ pub(crate) enum Command {
         on_line_loss: LineLossChoice,
         #[arg(
             long,
+            value_name = "GIB",
+            default_value_t = 40,
+            help = "Free disk space at which the background download waits"
+        )]
+        keep_free: u32,
+        #[arg(
+            long,
             value_name = "FILE",
             help = SSH_CONFIG_HELP
         )]

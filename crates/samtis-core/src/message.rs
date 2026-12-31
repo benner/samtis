@@ -33,6 +33,9 @@ pub enum Input {
     ConnectFailed(ImageId),
     ImageFailed(ImageId),
     DiskFailed(ImageId),
+    SpaceChecked {
+        is_low: bool,
+    },
     Stop,
     Woke,
 }
@@ -46,6 +49,7 @@ pub enum Action {
     Fail(ReadId),
     SyncData(ImageId),
     AddToMap { image: ImageId, blocks: Vec<Block> },
+    CheckSpace,
     WakeAt(Duration),
     Connect(ImageId),
     Disconnect(ImageId),
@@ -85,6 +89,8 @@ pub enum EventKind {
         blocks_not_written: u64,
     },
     BackgroundHeld,
+    SpaceIsLow,
+    SpaceIsFree,
     BackgroundReleased {
         held: Duration,
     },

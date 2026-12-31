@@ -16,6 +16,8 @@ use samtis_mount::Access;
 
 use crate::arguments::{Arguments, Command};
 
+const GIBIBYTE: u64 = 1024 * 1024 * 1024;
+
 fn main() -> ExitCode {
     match run(Arguments::parse().command) {
         Ok(()) => ExitCode::SUCCESS,
@@ -33,6 +35,7 @@ fn run(command: Command) -> Result<(), Box<dyn Error>> {
             mount,
             allow_root,
             on_line_loss,
+            keep_free,
             ssh_config,
             list,
             addresses,
@@ -45,6 +48,7 @@ fn run(command: Command) -> Result<(), Box<dyn Error>> {
             };
             let settings = Settings {
                 on_line_loss: on_line_loss.into(),
+                keep_free: u64::from(keep_free) * GIBIBYTE,
             };
             serve::serve(
                 &folder,

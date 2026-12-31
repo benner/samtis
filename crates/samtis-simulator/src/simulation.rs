@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::mem;
+use std::ops::Range;
 use std::time::Duration;
 
 use samtis_core::{Action, Block, Core, Event, ImageId, Input, ReadId, Step};
@@ -14,6 +15,7 @@ use crate::telemetry::Telemetry;
 
 const STEP_LIMIT: u64 = 10_000;
 const LINE_ALIVE_INTERVAL: Duration = Duration::from_secs(1);
+const SPACE_CHECK_TIME: Duration = Duration::from_millis(1);
 const LONGEST_LATENESS: u64 = 500_000;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -116,6 +118,7 @@ struct World {
     lost_answers: BTreeSet<Block>,
     stalls: BTreeMap<Block, u32>,
     gone_at_a_reconnect: BTreeSet<ImageId>,
+    low_space: Vec<Range<Duration>>,
     withheld: BTreeSet<Block>,
     is_stopping: bool,
     report: Report,
@@ -163,6 +166,7 @@ impl World {
             lost_answers: conditions.lost_answers.iter().copied().collect(),
             stalls: conditions.stalling_blocks.iter().copied().collect(),
             gone_at_a_reconnect: conditions.gone_at_a_reconnect.iter().copied().collect(),
+            low_space: conditions.low_space.clone(),
             withheld: BTreeSet::new(),
             is_stopping: false,
             report: Report::default(),
@@ -327,6 +331,9 @@ impl World {
                     self.servers[position].connection = Connection::Failed;
                     self.checker.image_failed(self.now, ImageId(position))?;
                 }
+            }
+            Input::SpaceChecked { is_low } => {
+                self.checker.space_is_low = is_low && !self.is_stopping;
             }
             Input::StartBackground | Input::LineAlive(_) | Input::Woke => {}
         }
@@ -535,6 +542,11 @@ impl World {
                     let closed = self.now + self.random.microseconds(0..=LONGEST_LATENESS);
                     self.wake_up(image, closed);
                     self.schedule(closed, Input::LineLost(image));
+                }
+                Action::CheckSpace => {
+                    let is_low = self.low_space.iter().any(|low| low.contains(&self.now));
+                    let checked = self.now + SPACE_CHECK_TIME;
+                    self.schedule(checked, Input::SpaceChecked { is_low });
                 }
                 Action::WakeAt(time) => self.schedule(time.max(self.now), Input::Woke),
                 Action::Fail(read) => self.checker.read_failed(self.now, read)?,

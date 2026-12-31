@@ -39,8 +39,8 @@ impl TestFolder {
 
     fn command(&self, addresses: &[&str]) -> Command {
         let mut command = Command::new(PROGRAM);
-        command.arg("serve").arg("--folder").arg(self.images());
-        command.args(addresses);
+        command.args(["serve", "--keep-free", "0", "--folder"]);
+        command.arg(self.images()).args(addresses);
         command.stdout(Stdio::piped()).stderr(Stdio::piped());
         command
     }
@@ -444,8 +444,9 @@ fn failed_disk_stops_only_its_image() {
 
     let limited = "trap '' XFSZ; ulimit -f 1000; exec \"$@\"";
     let mut command = Command::new("sh");
-    command.args(["-c", limited, "sh", PROGRAM, "serve", "--folder"]);
+    command.args(["-c", limited, "sh", PROGRAM, "serve", "--keep-free", "0"]);
     command
+        .arg("--folder")
         .arg(folder.images())
         .arg(&address)
         .arg(&small_address);
@@ -520,14 +521,35 @@ fn wrong_list_is_explained() {
 }
 
 #[test]
+fn background_waits_when_the_disk_has_too_little_free_space() {
+    let folder = TestFolder::new("low-space");
+    let (address, content) = folder.image("disk.img", 3_000_000);
+    let mount = folder.images().join("mount");
+    let mut command = Command::new(PROGRAM);
+    let more_than_any_disk = u32::MAX.to_string();
+    command.args(["serve", "--keep-free", &more_than_any_disk, "--folder"]);
+    command.arg(folder.images()).arg(&address);
+    command.stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut program = Program::start(&mut command, mount);
+
+    program.wait_for("use a smaller --keep-free");
+
+    assert!(fs::read(folder.mounted("disk.img")).unwrap() == content);
+    assert_eq!(program.stop("-INT"), (Some(0), String::new()));
+}
+
+#[test]
 fn many_images_do_not_run_out_of_open_files() {
     let folder = TestFolder::new("many");
     let images = (0..40).map(|number| folder.image(&format!("{number}.img"), 100).0);
     let addresses: Vec<String> = images.collect();
     let limited = "ulimit -S -n 64; exec \"$@\"";
     let mut command = Command::new("sh");
-    command.args(["-c", limited, "sh", PROGRAM, "serve", "--folder"]);
-    command.arg(folder.images()).args(&addresses);
+    command.args(["-c", limited, "sh", PROGRAM, "serve", "--keep-free", "0"]);
+    command
+        .arg("--folder")
+        .arg(folder.images())
+        .args(&addresses);
     command.stdout(Stdio::piped()).stderr(Stdio::piped());
     let mount = folder.images().join("mount");
     let mut program = Program::start(&mut command, mount);

@@ -194,6 +194,9 @@ sudo losetup --detach /dev/loop0
   The block is tried once more at the end.
 - `cannot save data`: the local disk is full or broken. Make space and start
   again.
+- `disk space is low, the background download waits`: less than 40 GiB are free.
+  Your tools can still read everything. Make space, and the download goes on by
+  itself, or start with a smaller limit, for example `--keep-free 5`.
 - `another samtis uses ...`: one folder is for one running SAMTIS. Stop the
   other one or choose another folder.
 
@@ -217,7 +220,7 @@ case-7/
 ```
 
 Only you can read `data`. The file is as large as the downloaded part, and
-blocks full of zeros take no space. SAMTIS does not check the free space first.
+blocks full of zeros take no space.
 
 Do not use a `.partial` file directly: missing parts look like zeros there. When
 the last block is saved, the file loses this ending and becomes read-only. Then

@@ -16,6 +16,7 @@ use crate::{Access, Mount};
 
 const SETTINGS: Settings = Settings {
     on_line_loss: OnLineLoss::Fail,
+    keep_free: 0,
 };
 
 struct TestFolder(PathBuf);

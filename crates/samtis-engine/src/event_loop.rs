@@ -43,6 +43,7 @@ pub(crate) struct EventLoop {
     started: Instant,
     core: Core,
     images: Vec<ImageState>,
+    space_is_low: Box<dyn Fn() -> bool + Send>,
     messages: Sender<Message>,
     listener: Listener,
     inputs: VecDeque<Input>,
@@ -57,6 +58,7 @@ impl EventLoop {
     pub(crate) fn new(
         core: Core,
         images: Vec<ImageState>,
+        space_is_low: Box<dyn Fn() -> bool + Send>,
         messages: Sender<Message>,
         listener: Listener,
     ) -> Self {
@@ -64,6 +66,7 @@ impl EventLoop {
             started: Instant::now(),
             core,
             images,
+            space_is_low,
             messages,
             listener,
             inputs: VecDeque::new(),
@@ -201,6 +204,10 @@ impl EventLoop {
                     let numbers = blocks.iter().map(|block| block.number).collect();
                     let _ = self.images[image.0].saver.send(SaveTask::AddToMap(numbers));
                 }
+                Action::CheckSpace => {
+                    let is_low = (self.space_is_low)();
+                    self.inputs.push_back(Input::SpaceChecked { is_low });
+                }
                 Action::WakeAt(time) => {
                     self.timers.insert(time);
                 }
@@ -282,7 +289,13 @@ mod tests {
             failure: Arc::default(),
         };
         let core = Core::resume(&[BLOCK_SIZE], []);
-        let mut event_loop = EventLoop::new(core, vec![state], messages, Box::new(|_, _| {}));
+        let mut event_loop = EventLoop::new(
+            core,
+            vec![state],
+            Box::new(|| false),
+            messages,
+            Box::new(|_, _| {}),
+        );
 
         let block = Block { image, number: 0 };
         event_loop.follow(Step {

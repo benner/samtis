@@ -8,6 +8,7 @@ use crate::image::Image;
 use crate::lost_line::LostLine;
 use crate::rejections::Verdict;
 use crate::silence::Silence;
+use crate::space::Space;
 use crate::{Action, Block, EventKind, ImageId, Input, READ_TIME_LIMIT, ReadId, Step, Waited};
 
 #[derive(Debug, Eq, PartialEq)]
@@ -51,6 +52,7 @@ pub struct Core {
     pending_blocks: BTreeMap<Block, PendingBlock>,
     pending_reads: BTreeMap<ReadId, PendingRead>,
     background: Option<Background>,
+    space: Space,
     read_time_limit: Option<Duration>,
     is_stopping: bool,
 }
@@ -74,6 +76,7 @@ impl Core {
             pending_blocks: BTreeMap::new(),
             pending_reads: BTreeMap::new(),
             background: None,
+            space: Space::default(),
             read_time_limit: Some(READ_TIME_LIMIT),
             is_stopping: false,
         }
@@ -101,6 +104,11 @@ impl Core {
             } => self.read_arrived(now, image, read, offset, length, &mut step),
             Input::StartBackground => {
                 self.background.get_or_insert_default();
+            }
+            Input::SpaceChecked { is_low } => {
+                if !self.is_stopping {
+                    self.space.checked(now, is_low, &mut step);
+                }
             }
             Input::BlockFetched(block) => self.block_fetched(now, block, &mut step),
             Input::BlockRejected(block) => self.block_rejected(now, block, &mut step),
@@ -135,6 +143,7 @@ impl Core {
             Input::LineReady(image) => self.line_ready(now, image, &mut step),
             Input::Stop => self.stop(now, &mut step),
             Input::Woke => {
+                self.space.check_if_due(now, &mut step);
                 self.fail_hopeless_reads(now, &mut step);
                 for (position, image) in self.images.iter_mut().enumerate() {
                     image.saver.start_if_due(now, &mut step);
@@ -149,7 +158,19 @@ impl Core {
         }
         self.retry_due_blocks(now, &mut step);
         self.fetch_in_background(now, &mut step);
+        if matches!(input, Input::StartBackground | Input::DataSynced(_)) {
+            self.check_space(&mut step);
+        }
         step
+    }
+
+    fn check_space(&mut self, step: &mut Step) {
+        let is_pending = |block: &Block| self.pending_blocks.contains_key(block);
+        let has_work = |image: &mut Image| image.find_background_work(is_pending);
+        let is_running = self.background.is_some() && !self.is_stopping;
+        if is_running && self.images.iter_mut().any(has_work) {
+            self.space.check(step);
+        }
     }
 
     fn read_arrived(
@@ -243,6 +264,10 @@ impl Core {
         let Some(background) = &mut self.background else {
             return;
         };
+        if self.space.is_low {
+            background.release(now, step);
+            return;
+        }
         let waits_for_line =
             |read: &PendingRead| read.not_fetched > 0 && self.images[read.image.0].has_line();
         if self.pending_reads.values().any(waits_for_line) {

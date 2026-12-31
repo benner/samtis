@@ -38,6 +38,7 @@ fn conditions_with(image_count: u64, reads: Vec<PlannedRead>) -> Conditions {
         lost_answers: Vec::new(),
         stalling_blocks: Vec::new(),
         gone_at_a_reconnect: Vec::new(),
+        low_space: Vec::new(),
         failures: Vec::new(),
         disk_failures: Vec::new(),
         stop: None,

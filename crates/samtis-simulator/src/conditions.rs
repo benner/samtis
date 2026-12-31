@@ -1,3 +1,4 @@
+use std::ops::Range;
 use std::time::Duration;
 
 use samtis_core::{BLOCK_SIZE, Block, ImageId, SAVE_INTERVAL, SPEED_INTERVAL};
@@ -63,6 +64,7 @@ pub struct Conditions {
     pub lost_answers: Vec<Block>,
     pub stalling_blocks: Vec<(Block, u32)>,
     pub gone_at_a_reconnect: Vec<ImageId>,
+    pub low_space: Vec<Range<Duration>>,
 }
 
 impl Conditions {
@@ -126,6 +128,7 @@ impl Conditions {
             lost_answers: Vec::new(),
             stalling_blocks: Vec::new(),
             gone_at_a_reconnect: Vec::new(),
+            low_space: Vec::new(),
         };
         let mut at = Duration::ZERO;
         for _ in 0..random.number(1..=60) {
@@ -228,6 +231,11 @@ impl Conditions {
         if random.number(0..=5) == 0 {
             let image = ImageId(random.number(0..=image_count - 1) as usize);
             conditions.gone_at_a_reconnect.push(image);
+        }
+        for _ in 0..random.number(0..=2) * random.number(0..=1) {
+            let start = random.microseconds(0..=end.as_micros() as u64);
+            let end = start + random.microseconds(0..=30_000_000);
+            conditions.low_space.push(start..end);
         }
         conditions
     }

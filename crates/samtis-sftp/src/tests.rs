@@ -26,6 +26,7 @@ const OTHER_IMAGE: ImageId = ImageId(1);
 const MOMENT: Duration = Duration::from_millis(100);
 const SETTINGS: Settings = Settings {
     on_line_loss: OnLineLoss::Fail,
+    keep_free: 0,
 };
 const PATIENCE: Duration = Duration::from_secs(10);
 const REGULAR_FILE: u32 = 0o100_644;
