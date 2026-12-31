@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use rustix::process::{Resource, Rlimit, getrlimit, setrlimit};
 use samtis_core::Event;
-use samtis_engine::{Engine, OnLineLoss};
+use samtis_engine::{Engine, Settings};
 use samtis_mount::{Access, Mount};
 use samtis_sftp::Servers;
 use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
@@ -51,7 +51,7 @@ pub(crate) fn serve(
     folder: &Path,
     mount: &Path,
     access: Access,
-    on_line_loss: OnLineLoss,
+    settings: Settings,
     ssh_config: Option<&Path>,
     list: Option<&Path>,
     addresses: &[String],
@@ -75,7 +75,7 @@ pub(crate) fn serve(
     let engine = Arc::new(Engine::start(
         folder,
         sources,
-        on_line_loss,
+        settings,
         Box::new(send_event),
     )?);
     let _ = report.0.set(Mutex::new(Report::new(engine.images())));

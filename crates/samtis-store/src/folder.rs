@@ -4,7 +4,7 @@ use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
-use crate::{BlockMap, DataFile, FinalName, OpenError};
+use crate::{BlockMap, DataFile, FinalName, FreeSpace, OpenError};
 
 const OWN_ENDINGS: [&str; 3] = [".map", ".map.new", ".partial"];
 
@@ -54,6 +54,12 @@ impl Folder {
             _locked: locked,
             names: BTreeSet::new(),
         })
+    }
+
+    pub fn free_space(&self) -> Result<FreeSpace, OpenError> {
+        let folder = self.opened.try_clone();
+        let folder = folder.map_err(OpenError::at(&self.path))?;
+        Ok(FreeSpace { folder })
     }
 
     pub fn open_saved_image(&mut self, name: &str) -> Result<SavedImage, OpenError> {

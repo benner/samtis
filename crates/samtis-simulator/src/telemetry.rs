@@ -32,12 +32,12 @@ impl LostLine {
 #[derive(Clone, Copy)]
 pub(crate) struct BackgroundState {
     pub(crate) read_waits: bool,
-    pub(crate) blocks_are_missing: bool,
+    pub(crate) may_go_on: bool,
 }
 
 impl BackgroundState {
     fn must_wait(self) -> bool {
-        self.read_waits && self.blocks_are_missing
+        self.read_waits && self.may_go_on
     }
 }
 
@@ -206,7 +206,7 @@ impl Telemetry {
                 }
                 Some(EventKind::Stopping)
             }
-            Input::Woke => None,
+            Input::SpaceChecked { .. } | Input::Woke => None,
         };
         self.expected = expected.into_iter().collect();
     }
@@ -388,7 +388,11 @@ impl Telemetry {
                 let problem = problem.ok_or(Problem::DisconnectedTooEarly(*image))?;
                 self.expected.push(problem);
             }
-            Action::Write(_) | Action::Answer(_) | Action::Fail(_) | Action::WakeAt(_) => {}
+            Action::Write(_)
+            | Action::Answer(_)
+            | Action::Fail(_)
+            | Action::CheckSpace
+            | Action::WakeAt(_) => {}
         }
         Ok(())
     }
@@ -463,6 +467,8 @@ impl Telemetry {
             | EventKind::FetchShared { .. }
             | EventKind::UnreadableRetried { .. }
             | EventKind::ReadFailed { .. }
+            | EventKind::SpaceIsLow
+            | EventKind::SpaceIsFree
             | EventKind::ReadAnswered { .. } => true,
         };
         if is_true && event.at == now {

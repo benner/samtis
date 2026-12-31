@@ -12,11 +12,15 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::earlier_data::is_from;
-use crate::{Answers, Engine, Line, LocalFile, NamedSource, OnLineLoss, Source};
+use crate::{Answers, Engine, Line, LocalFile, NamedSource, OnLineLoss, Settings, Source};
 use samtis_core::{BLOCK_SIZE, Event, EventKind, ImageId};
 use samtis_store::Folder;
 
 const IMAGE: ImageId = ImageId(0);
+const SETTINGS: Settings = Settings {
+    on_line_loss: OnLineLoss::Fail,
+    keep_free: 0,
+};
 const PATIENCE: Duration = Duration::from_secs(20);
 
 struct TestFolder(PathBuf);
@@ -44,23 +48,12 @@ impl TestFolder {
         let listener = move |event, _: Option<&str>| {
             let _ = events.send(event);
         };
-        let engine = Engine::start(
-            &self.images(),
-            sources,
-            OnLineLoss::Fail,
-            Box::new(listener),
-        )
-        .unwrap();
+        let engine = Engine::start(&self.images(), sources, SETTINGS, Box::new(listener)).unwrap();
         (engine, received)
     }
 
     fn error(&self, sources: Vec<NamedSource>) -> String {
-        let result = Engine::start(
-            &self.images(),
-            sources,
-            OnLineLoss::Fail,
-            Box::new(|_, _| {}),
-        );
+        let result = Engine::start(&self.images(), sources, SETTINGS, Box::new(|_, _| {}));
         result.err().unwrap().to_string()
     }
 }
@@ -449,7 +442,7 @@ fn events_come_with_the_reason() {
     let engine = Engine::start(
         &folder.images(),
         source.named(),
-        OnLineLoss::Fail,
+        SETTINGS,
         Box::new(listener),
     )
     .unwrap();
@@ -553,6 +546,35 @@ fn finished_image_gets_its_final_name() {
     let (engine, _events) = folder.start(source.named());
     let again = engine.read(IMAGE, 0, 20 * BLOCK_SIZE).unwrap();
     assert!(again == *source.bytes);
+}
+
+#[test]
+fn background_waits_when_the_disk_is_nearly_full_and_reads_work() {
+    let folder = TestFolder::new("low-space");
+    let source = TestSource::new(20, Behavior::Works);
+    let (events, received) = channel();
+    let listener = move |event: Event, _: Option<&str>| {
+        let _ = events.send(event.kind);
+    };
+    let settings = Settings {
+        keep_free: u64::MAX,
+        ..SETTINGS
+    };
+    let engine = Engine::start(
+        &folder.images(),
+        source.named(),
+        settings,
+        Box::new(listener),
+    );
+    let engine = engine.unwrap();
+
+    engine.start_background();
+    while received.recv_timeout(PATIENCE).unwrap() != EventKind::SpaceIsLow {}
+    let bytes = engine.read(IMAGE, 19 * BLOCK_SIZE, BLOCK_SIZE).unwrap();
+    engine.stop();
+
+    assert!(bytes == source.block(19));
+    assert!(source.requested().len() < 20);
 }
 
 #[test]

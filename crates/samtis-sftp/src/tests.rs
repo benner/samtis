@@ -12,7 +12,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use samtis_core::{BLOCK_SIZE, Block, Event, EventKind, ImageId};
-use samtis_engine::{Answers, Engine, Line, Listener, NamedSource, OnLineLoss, Source};
+use samtis_engine::{Answers, Engine, Line, Listener, NamedSource, OnLineLoss, Settings, Source};
 
 use crate::address::{Address, ServerAddress, has_password};
 use crate::connection::Connection;
@@ -24,6 +24,10 @@ use crate::sftp::{Servers, Sftp};
 const IMAGE: ImageId = ImageId(0);
 const OTHER_IMAGE: ImageId = ImageId(1);
 const MOMENT: Duration = Duration::from_millis(100);
+const SETTINGS: Settings = Settings {
+    on_line_loss: OnLineLoss::Fail,
+    keep_free: 0,
+};
 const PATIENCE: Duration = Duration::from_secs(10);
 const REGULAR_FILE: u32 = 0o100_644;
 const FOLDER: u32 = 0o040_755;
@@ -48,7 +52,7 @@ impl TestFolder {
             source: Box::new(source) as Box<dyn Source>,
         };
         let sources = sources.into_iter().enumerate().map(named).collect();
-        Engine::start(&self.0.join("images"), sources, OnLineLoss::Fail, listener).unwrap()
+        Engine::start(&self.0.join("images"), sources, SETTINGS, listener).unwrap()
     }
 }
 

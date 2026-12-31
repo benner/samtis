@@ -339,6 +339,79 @@ fn seeds_reach_failures_while_connecting_and_answers_while_closing() {
 }
 
 #[test]
+fn seeds_reach_low_disk_space_that_ends_again() {
+    let count = |kind| {
+        let events = RUNS.iter().flat_map(|run| &run.events);
+        events.filter(|event| event.kind == kind).count()
+    };
+
+    let (low, free) = (count(EventKind::SpaceIsLow), count(EventKind::SpaceIsFree));
+
+    assert!(low > 50 && free > 50, "{low} {free}");
+}
+
+#[test]
+fn background_waits_until_space_is_free() {
+    let conditions = Conditions {
+        in_background: true,
+        low_space: vec![Duration::ZERO..Duration::from_secs(60)],
+        ..one_image(&[], None)
+    };
+
+    let report = run_in(&conditions, 1, &mut Core::new(&[])).unwrap();
+
+    let time_of = |kind| report.events.iter().find(|event| event.kind == kind);
+    let free = time_of(EventKind::SpaceIsFree).unwrap().at;
+    assert!(free >= Duration::from_secs(60) && free <= Duration::from_secs(71));
+    assert!(report.events.last().unwrap().at > free);
+}
+
+#[test]
+fn background_that_goes_on_with_low_space_is_found() {
+    struct Deaf(Core);
+    impl Program for Deaf {
+        fn start(&mut self, image_sizes: &[u64], saved: Vec<Block>) {
+            self.0.start(image_sizes, saved);
+        }
+
+        fn handle(&mut self, now: Duration, input: Input) -> Step {
+            match input {
+                Input::SpaceChecked { .. } => Step {
+                    events: vec![Event {
+                        at: now,
+                        kind: EventKind::SpaceIsLow,
+                    }],
+                    ..Step::default()
+                },
+                _ => self.0.handle(now, input),
+            }
+        }
+    }
+    let conditions = Conditions {
+        in_background: true,
+        low_space: vec![Duration::ZERO..Duration::from_secs(60)],
+        ..one_image(&[], None)
+    };
+
+    let failure = run_in(&conditions, 1, &mut Deaf(Core::new(&[]))).unwrap_err();
+
+    assert!(
+        matches!(failure.problem, Problem::BackgroundWithoutSpace(_)),
+        "{failure:?}"
+    );
+}
+
+#[test]
+fn missing_event_about_low_space_is_found() {
+    let problem = problem_with(|_, step| {
+        step.events
+            .retain(|event| event.kind != EventKind::SpaceIsLow);
+    });
+
+    assert_eq!(problem, Problem::EventMissing(EventKind::SpaceIsLow));
+}
+
+#[test]
 fn seeds_reach_blocks_that_stall_the_server() {
     let mut reached = [0; 4];
     for run in RUNS.iter() {
@@ -691,6 +764,7 @@ fn run_follows_the_given_conditions() {
         lost_answers: Vec::new(),
         stalling_blocks: Vec::new(),
         gone_at_a_reconnect: Vec::new(),
+        low_space: Vec::new(),
         failures: Vec::new(),
         disk_failures: Vec::new(),
         stop: None,
@@ -935,6 +1009,7 @@ fn one_image(reads: &[(u64, u64, u64)], crash: Option<(u64, Crash)>) -> Conditio
         lost_answers: Vec::new(),
         stalling_blocks: Vec::new(),
         gone_at_a_reconnect: Vec::new(),
+        low_space: Vec::new(),
         failures: Vec::new(),
         disk_failures: Vec::new(),
         stop: None,

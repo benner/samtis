@@ -11,9 +11,12 @@ use std::io::{self, Write};
 use std::process::ExitCode;
 
 use clap::Parser;
+use samtis_engine::Settings;
 use samtis_mount::Access;
 
 use crate::arguments::{Arguments, Command};
+
+const GIBIBYTE: u64 = 1024 * 1024 * 1024;
 
 fn main() -> ExitCode {
     match run(Arguments::parse().command) {
@@ -32,6 +35,7 @@ fn run(command: Command) -> Result<(), Box<dyn Error>> {
             mount,
             allow_root,
             on_line_loss,
+            keep_free,
             ssh_config,
             list,
             addresses,
@@ -42,11 +46,15 @@ fn run(command: Command) -> Result<(), Box<dyn Error>> {
             } else {
                 Access::Owner
             };
+            let settings = Settings {
+                on_line_loss: on_line_loss.into(),
+                keep_free: u64::from(keep_free) * GIBIBYTE,
+            };
             serve::serve(
                 &folder,
                 &mount,
                 access,
-                on_line_loss.into(),
+                settings,
                 ssh_config.as_deref(),
                 list.as_deref(),
                 &addresses,

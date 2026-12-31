@@ -28,6 +28,7 @@ pub enum Problem {
     WrittenWithoutFetch(Block),
     BackgroundDuringRead(Block),
     BackgroundOutOfOrder(Block),
+    BackgroundWithoutSpace(Block),
     TooMuchInBackground(Block),
     FetchNotReported(Block),
     WrongBytes(ReadId),
@@ -89,6 +90,8 @@ struct Progress {
 #[derive(Default)]
 pub(crate) struct Checker {
     pub(crate) reads_may_fail: bool,
+    pub(crate) space_is_low: bool,
+    reported_low_space: bool,
     images: Vec<Progress>,
     reads: BTreeMap<ReadId, Read>,
     requested: BTreeSet<Block>,
@@ -182,6 +185,9 @@ impl Checker {
         if self.a_read_waits_for_the_line() {
             return Err(Problem::BackgroundDuringRead(block));
         }
+        if self.space_is_low {
+            return Err(Problem::BackgroundWithoutSpace(block));
+        }
         self.retry_unreadable();
         let first_missing = self.first_missing();
         if !self.requested.insert(block) {
@@ -200,7 +206,7 @@ impl Checker {
     pub(crate) fn background_state(&mut self) -> BackgroundState {
         BackgroundState {
             read_waits: self.a_read_waits_for_the_line(),
-            blocks_are_missing: self.first_missing().is_some(),
+            may_go_on: !self.space_is_low && self.first_missing().is_some(),
         }
     }
 
@@ -497,6 +503,12 @@ impl Checker {
                 let is_true = self.images[image.0].retried == Some(blocks);
                 is_true.then_some(()).ok_or(wrong)
             }
+            EventKind::SpaceIsLow | EventKind::SpaceIsFree => {
+                self.reported_low_space = !self.reported_low_space;
+                let is_low = matches!(event.kind, EventKind::SpaceIsLow);
+                let is_true = [self.reported_low_space, self.space_is_low] == [is_low; 2];
+                is_true.then_some(()).ok_or(wrong)
+            }
             _ => Ok(()),
         }
     }
@@ -514,6 +526,9 @@ impl Checker {
         };
         if let Some(block) = self.bad_answers.keys().find(must_be_requested) {
             return Err(Problem::NotRetried(*block));
+        }
+        if self.space_is_low && !self.reported_low_space {
+            return Err(Problem::EventMissing(EventKind::SpaceIsLow));
         }
         match self.shares_expected.first() {
             Some(&(block, read)) => {
@@ -565,6 +580,8 @@ impl Checker {
     }
 
     pub(crate) fn restarted(&mut self, map: &BTreeSet<Block>) -> Result<(), Problem> {
+        self.space_is_low = false;
+        self.reported_low_space = false;
         self.reads.retain(|_, read| read.answered.is_some());
         self.everything_is_reported()?;
         self.fetched.clear();

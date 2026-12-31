@@ -11,6 +11,7 @@ mod message;
 mod rejections;
 mod saver;
 mod silence;
+mod space;
 
 use ::core::time::Duration;
 
@@ -27,5 +28,6 @@ pub const READ_TIME_LIMIT: Duration = Duration::from_secs(60);
 pub const ROUND_TRIP_INTERVAL: Duration = Duration::from_secs(30);
 pub const SAVE_INTERVAL: Duration = Duration::from_secs(2);
 pub const SILENCE_LIMIT: Duration = Duration::from_secs(15);
+pub const SPACE_CHECK_INTERVAL: Duration = Duration::from_secs(10);
 pub const SPEED_INTERVAL: Duration = Duration::from_millis(500);
 pub const SAVE_SIZE: u64 = 64 * 1024 * 1024;

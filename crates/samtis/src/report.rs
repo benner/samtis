@@ -53,6 +53,18 @@ impl Report {
             self.lost_lines.retain(|_, speaker| speaker != image);
             return Some(self.failed_disk(*image, &reason.unwrap_or_default()));
         }
+        match event {
+            EventKind::SpaceIsLow => {
+                let text = "disk space is low, the background download waits; make space or use a smaller --keep-free";
+                return Some(text.to_string());
+            }
+            EventKind::SpaceIsFree => {
+                return Some(
+                    "enough disk space again, the background download goes on".to_string(),
+                );
+            }
+            _ => {}
+        }
         let because = reason.map_or_else(String::new, |reason| format!(": {reason}"));
         let (image, text) = match event {
             EventKind::BlockWritten(block) => {
@@ -202,6 +214,8 @@ mod tests {
             },
             EventKind::DiskFailed { image, blocks: 1 },
             EventKind::BackgroundHeld,
+            EventKind::SpaceIsLow,
+            EventKind::SpaceIsFree,
         ];
 
         let lines: Vec<_> = events
@@ -216,6 +230,8 @@ mod tests {
             "server: no connection, next try in 4 s: it broke",
             "server: connected again after 7 s",
             "disk.img: cannot save data: it broke; only saved data can be read until a restart",
+            "disk space is low, the background download waits; make space or use a smaller --keep-free",
+            "enough disk space again, the background download goes on",
         ];
         assert_eq!(lines, expected);
     }

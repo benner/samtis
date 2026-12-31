@@ -3,6 +3,7 @@ use std::io;
 use std::os::unix::fs::{FileExt, MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
+use rustix::fs::statvfs;
 use samtis_core::BLOCK_SIZE;
 use samtis_store::{Folder, ImageFiles, OpenError};
 
@@ -595,6 +596,18 @@ fn names_of_own_files_are_refused() {
     for name in ["lock.img", "map", "a.map.img"] {
         folder.open_as(name, SOURCE, SIZE).unwrap();
     }
+}
+
+#[test]
+fn free_space_is_that_of_the_disk_with_the_folder() {
+    let folder = TestFolder::new("free-space");
+    let space = Folder::open(&folder.0).unwrap().free_space().unwrap();
+    let state = statvfs(&folder.0).unwrap();
+    let expected = state.f_bavail * state.f_frsize;
+
+    let difference = space.bytes().unwrap().abs_diff(expected);
+
+    assert!(difference < expected / 10, "{difference} {expected}");
 }
 
 #[test]
