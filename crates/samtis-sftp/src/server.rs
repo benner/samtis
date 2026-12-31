@@ -105,7 +105,7 @@ impl Server {
         command
     }
 
-    fn connect(&self) -> io::Result<Arc<Connection>> {
+    pub(crate) fn connect(&self) -> io::Result<Arc<Connection>> {
         let mut process = self
             .command()
             .stdin(Stdio::piped())

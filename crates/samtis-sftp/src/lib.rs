@@ -4,6 +4,7 @@ mod messages;
 mod protocol;
 mod server;
 mod sftp;
+mod suspicion;
 #[cfg(test)]
 mod tests;
 mod watched;

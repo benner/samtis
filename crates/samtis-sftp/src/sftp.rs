@@ -7,6 +7,7 @@ use samtis_engine::{Answers, FirstSize, Line, Source};
 use crate::address::Address;
 use crate::connection::{Connection, OpenedFile};
 use crate::server::Server;
+use crate::suspicion::Suspicion;
 
 pub struct Servers {
     config: Option<PathBuf>,
@@ -39,6 +40,7 @@ impl Servers {
             name,
             opened: Mutex::default(),
             first_size: FirstSize::default(),
+            suspicion: Suspicion::default(),
         })
     }
 }
@@ -50,6 +52,7 @@ pub struct Sftp {
     name: String,
     opened: Mutex<Option<OpenedFile>>,
     first_size: FirstSize,
+    pub(crate) suspicion: Suspicion,
 }
 
 impl Sftp {
@@ -89,11 +92,19 @@ impl Source for Sftp {
     fn connect(&self, answers: Answers) -> io::Result<Box<dyn Line>> {
         let file = match self.take_opened() {
             Some(file) => file,
-            None => self
-                .open_on(&self.server.connection()?)
-                .map_err(|error| io::Error::new(error.kind(), format!("{}: {error}", self.name)))?,
+            None => {
+                let of_file = |error: io::Error| {
+                    io::Error::new(error.kind(), format!("{}: {error}", self.name))
+                };
+                let connection = if self.suspicion.needs_own_connection() {
+                    self.server.connect().map_err(of_file)?
+                } else {
+                    self.server.connection()?
+                };
+                self.open_on(&connection).map_err(of_file)?
+            }
         };
-        file.start(answers);
+        file.start(answers, self.suspicion.clone());
         Ok(Box::new(file))
     }
 }
