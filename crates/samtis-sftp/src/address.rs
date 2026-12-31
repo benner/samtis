@@ -1,8 +1,25 @@
+use std::fmt::{self, Display, Formatter};
+
 #[derive(Debug, PartialEq, Eq)]
-pub(crate) struct Address {
+pub(crate) struct ServerAddress {
     pub(crate) user: Option<String>,
     pub(crate) host: String,
     pub(crate) port: Option<u16>,
+}
+
+impl Display for ServerAddress {
+    fn fmt(&self, formatter: &mut Formatter) -> fmt::Result {
+        match self.port {
+            Some(port) if self.host.contains(':') => write!(formatter, "[{}]:{port}", self.host),
+            Some(port) => write!(formatter, "{}:{port}", self.host),
+            None => write!(formatter, "{}", self.host),
+        }
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Address {
+    pub(crate) server: ServerAddress,
     pub(crate) path: String,
 }
 
@@ -33,16 +50,13 @@ impl Address {
         let is_user = |user: &str| is_name(user) && !user.contains(':');
         let is_valid = is_name(host) && user.as_deref().is_none_or(is_user);
         is_valid.then_some(Self {
-            user,
-            host: host.to_string(),
-            port,
+            server: ServerAddress {
+                user,
+                host: host.to_string(),
+                port,
+            },
             path: format!("/{}", decode(path)?),
         })
-    }
-
-    pub(crate) fn file_name(&self) -> Option<&str> {
-        let name = self.path.rsplit('/').next()?;
-        (!matches!(name, "" | "." | "..")).then_some(name)
     }
 }
 

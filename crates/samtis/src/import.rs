@@ -2,6 +2,7 @@ use std::error::Error;
 use std::path::{self, Path};
 
 use samtis_engine::Imported;
+use samtis_sftp::Servers;
 
 use crate::progress::{percent_lines, print};
 use crate::source::source;
@@ -13,7 +14,7 @@ pub(crate) fn import(
     address: &str,
 ) -> Result<(), Box<dyn Error>> {
     let ssh_config = ssh_config.map(path::absolute).transpose()?;
-    let source = source(address, ssh_config)?;
+    let source = source(address, &mut Servers::new(ssh_config))?;
     let name = source.name.clone();
     let on_progress = percent_lines(&name, "copied");
     let imported = samtis_engine::import(folder, source, copy, on_progress)?;

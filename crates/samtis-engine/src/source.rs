@@ -7,6 +7,9 @@ use crate::message::Message;
 
 pub trait Source: Send + Sync + 'static {
     fn address(&self) -> String;
+    fn line_name(&self) -> String {
+        self.address()
+    }
     fn size(&self) -> io::Result<u64>;
     fn connect(&self, answers: Answers) -> io::Result<Box<dyn Line>>;
 }

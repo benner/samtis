@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 use samtis_core::Event;
 use samtis_engine::{Engine, OnLineLoss};
 use samtis_mount::{Access, Mount};
+use samtis_sftp::Servers;
 use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
 use signal_hook::iterator::Signals;
 
@@ -54,8 +55,9 @@ pub(crate) fn serve(
     addresses: &[String],
 ) -> Result<(), Box<dyn Error>> {
     let ssh_config = ssh_config.map(path::absolute).transpose()?;
+    let mut servers = Servers::new(ssh_config);
     let sources = addresses.iter();
-    let sources = sources.map(|address| source(address, ssh_config.clone()));
+    let sources = sources.map(|address| source(address, &mut servers));
     let sources = sources.collect::<Result<Vec<_>, _>>()?;
     let (notices, received) = channel();
     let at_mount = |error| format!("{}: {error}", mount.display());

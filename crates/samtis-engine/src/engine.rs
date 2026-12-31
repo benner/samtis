@@ -42,6 +42,7 @@ impl Error for StartError {}
 pub struct Image {
     pub id: ImageId,
     pub name: String,
+    pub line_name: String,
     pub size: u64,
     pub blocks_at_start: u64,
 }
@@ -138,6 +139,7 @@ impl Engine {
             let image = Image {
                 id: image,
                 name,
+                line_name: source.line_name(),
                 size,
                 blocks_at_start,
             };
