@@ -192,6 +192,10 @@ impl World {
         for &(at, image) in &conditions.disk_failures {
             world.schedule_happening(at, Happening::DiskFailure(image));
         }
+        for (paused, image) in &conditions.pauses {
+            world.schedule(paused.start, Input::Pause(*image));
+            world.schedule(paused.end, Input::Resume(*image));
+        }
         if let Some(at) = conditions.stop {
             world.schedule_happening(at, Happening::Stop);
         }
@@ -335,6 +339,8 @@ impl World {
             Input::SpaceChecked { is_low } => {
                 self.checker.space_is_low = is_low && !self.is_stopping;
             }
+            Input::Pause(image) => self.checker.set_paused(image, true),
+            Input::Resume(image) => self.checker.set_paused(image, false),
             Input::StartBackground | Input::LineAlive(_) | Input::Woke => {}
         }
         Ok(())
@@ -446,7 +452,9 @@ impl World {
                     | Happening::DiskFailure(_)
                     | Happening::Stop
                     | Happening::DelayChange(_)
-                    | Happening::Input(Input::ReadArrived { .. })
+                    | Happening::Input(
+                        Input::ReadArrived { .. } | Input::Pause(_) | Input::Resume(_)
+                    )
             )
         });
         self.withheld.clear();

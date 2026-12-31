@@ -110,6 +110,8 @@ impl Core {
                     self.space.checked(now, is_low, &mut step);
                 }
             }
+            Input::Pause(image) => self.set_paused(now, image, true, &mut step),
+            Input::Resume(image) => self.set_paused(now, image, false, &mut step),
             Input::BlockFetched(block) => self.block_fetched(now, block, &mut step),
             Input::BlockRejected(block) => self.block_rejected(now, block, &mut step),
             Input::BlockWritten(Block { image, .. })
@@ -162,6 +164,15 @@ impl Core {
             self.check_space(&mut step);
         }
         step
+    }
+
+    fn set_paused(&mut self, now: Duration, image: ImageId, is_paused: bool, step: &mut Step) {
+        let state = &mut self.images[image.0];
+        if state.is_paused != is_paused {
+            state.is_paused = is_paused;
+            let event = [EventKind::Resumed(image), EventKind::Paused(image)];
+            step.report(now, event[usize::from(is_paused)]);
+        }
     }
 
     fn check_space(&mut self, step: &mut Step) {
@@ -272,8 +283,9 @@ impl Core {
             |read: &PendingRead| read.not_fetched > 0 && self.images[read.image.0].has_line();
         if self.pending_reads.values().any(waits_for_line) {
             let is_pending = |block: &Block| self.pending_blocks.contains_key(block);
-            let has_work =
-                |image: &mut Image| image.has_line() && image.find_background_work(is_pending);
+            let has_work = |image: &mut Image| {
+                image.is_in_background() && image.find_background_work(is_pending)
+            };
             if self.images.iter_mut().any(has_work) {
                 background.hold(now, step);
             } else {
@@ -283,7 +295,7 @@ impl Core {
         }
         background.release(now, step);
         for (position, image) in self.images.iter_mut().enumerate() {
-            if !image.has_line() {
+            if !image.is_in_background() {
                 continue;
             }
             let id = ImageId(position);

@@ -33,6 +33,8 @@ pub enum Input {
     ConnectFailed(ImageId),
     ImageFailed(ImageId),
     DiskFailed(ImageId),
+    Pause(ImageId),
+    Resume(ImageId),
     SpaceChecked {
         is_low: bool,
     },
@@ -89,6 +91,8 @@ pub enum EventKind {
         blocks_not_written: u64,
     },
     BackgroundHeld,
+    Paused(ImageId),
+    Resumed(ImageId),
     SpaceIsLow,
     SpaceIsFree,
     BackgroundReleased {

@@ -65,6 +65,7 @@ pub struct Conditions {
     pub stalling_blocks: Vec<(Block, u32)>,
     pub gone_at_a_reconnect: Vec<ImageId>,
     pub low_space: Vec<Range<Duration>>,
+    pub pauses: Vec<(Range<Duration>, ImageId)>,
 }
 
 impl Conditions {
@@ -129,6 +130,7 @@ impl Conditions {
             stalling_blocks: Vec::new(),
             gone_at_a_reconnect: Vec::new(),
             low_space: Vec::new(),
+            pauses: Vec::new(),
         };
         let mut at = Duration::ZERO;
         for _ in 0..random.number(1..=60) {
@@ -236,6 +238,12 @@ impl Conditions {
             let start = random.microseconds(0..=end.as_micros() as u64);
             let end = start + random.microseconds(0..=30_000_000);
             conditions.low_space.push(start..end);
+        }
+        for _ in 0..random.number(0..=2) * random.number(0..=1) {
+            let image = ImageId(random.number(0..=image_count - 1) as usize);
+            let start = random.microseconds(0..=end.as_micros() as u64);
+            let end = start + random.microseconds(0..=10_000_000);
+            conditions.pauses.push((start..end, image));
         }
         conditions
     }

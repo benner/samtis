@@ -18,6 +18,7 @@ pub(crate) struct Image {
     pub(crate) next_in_background: u64,
     pub(crate) lost_line: Option<LostLine>,
     pub(crate) has_failed: bool,
+    pub(crate) is_paused: bool,
     pub(crate) disk_has_failed: bool,
     pub(crate) trust: Trust,
     pub(crate) silence: Silence,
@@ -36,6 +37,7 @@ impl Image {
             next_in_background: 0,
             lost_line: None,
             has_failed: false,
+            is_paused: false,
             disk_has_failed: false,
             trust: Trust::default(),
             silence: Silence::default(),
@@ -44,6 +46,10 @@ impl Image {
 
     pub(crate) fn has_line(&self) -> bool {
         self.lost_line.is_none() && !self.has_failed
+    }
+
+    pub(crate) fn is_in_background(&self) -> bool {
+        self.has_line() && !self.is_paused
     }
 
     pub(crate) fn block_count(&self) -> u64 {

@@ -29,6 +29,7 @@ pub enum Problem {
     BackgroundDuringRead(Block),
     BackgroundOutOfOrder(Block),
     BackgroundWithoutSpace(Block),
+    BackgroundDuringPause(Block),
     TooMuchInBackground(Block),
     FetchNotReported(Block),
     WrongBytes(ReadId),
@@ -83,6 +84,8 @@ struct Progress {
     first_missing: u64,
     is_lost: bool,
     has_failed: bool,
+    is_paused: bool,
+    expected_pause: Option<bool>,
     lost_since: Duration,
     retried: Option<u64>,
 }
@@ -117,6 +120,8 @@ impl Checker {
             first_missing: 0,
             is_lost: false,
             has_failed: false,
+            is_paused: false,
+            expected_pause: None,
             lost_since: Duration::ZERO,
             retried: None,
         });
@@ -188,6 +193,9 @@ impl Checker {
         if self.space_is_low {
             return Err(Problem::BackgroundWithoutSpace(block));
         }
+        if self.images[block.image.0].is_paused {
+            return Err(Problem::BackgroundDuringPause(block));
+        }
         self.retry_unreadable();
         let first_missing = self.first_missing();
         if !self.requested.insert(block) {
@@ -221,6 +229,7 @@ impl Checker {
             let is_wanted = unreadable > 0
                 && progress.retried.is_none()
                 && !progress.is_lost
+                && !progress.is_paused
                 && !self.bad_answers.keys().any(|block| is_of_image(&block))
                 && !self
                     .requested
@@ -245,7 +254,8 @@ impl Checker {
 
     fn first_missing(&mut self) -> Option<Block> {
         for (position, progress) in self.images.iter_mut().enumerate() {
-            while !progress.is_lost && progress.first_missing < progress.block_count {
+            let may_go_on = !progress.is_lost && !progress.is_paused;
+            while may_go_on && progress.first_missing < progress.block_count {
                 let block = Block {
                     image: ImageId(position),
                     number: progress.first_missing,
@@ -360,6 +370,14 @@ impl Checker {
             .retain(|block| block.image != image || map.contains(block));
         self.image_failed(now, image)?;
         Ok(forgotten as u64)
+    }
+
+    pub(crate) fn set_paused(&mut self, image: ImageId, is_paused: bool) {
+        let progress = &mut self.images[image.0];
+        if progress.is_paused != is_paused {
+            progress.is_paused = is_paused;
+            progress.expected_pause = Some(is_paused);
+        }
     }
 
     pub(crate) fn line_ready(&mut self, image: ImageId) {
@@ -503,6 +521,11 @@ impl Checker {
                 let is_true = self.images[image.0].retried == Some(blocks);
                 is_true.then_some(()).ok_or(wrong)
             }
+            EventKind::Paused(image) | EventKind::Resumed(image) => {
+                let is_paused = matches!(event.kind, EventKind::Paused(_));
+                let reported = self.images[image.0].expected_pause.take();
+                (reported == Some(is_paused)).then_some(()).ok_or(wrong)
+            }
             EventKind::SpaceIsLow | EventKind::SpaceIsFree => {
                 self.reported_low_space = !self.reported_low_space;
                 let is_low = matches!(event.kind, EventKind::SpaceIsLow);
@@ -526,6 +549,14 @@ impl Checker {
         };
         if let Some(block) = self.bad_answers.keys().find(must_be_requested) {
             return Err(Problem::NotRetried(*block));
+        }
+        let expected = |(position, progress): (usize, &Progress)| {
+            let image = ImageId(position);
+            let event = [EventKind::Resumed(image), EventKind::Paused(image)];
+            Some(event[usize::from(progress.expected_pause?)])
+        };
+        if let Some(event) = self.images.iter().enumerate().find_map(expected) {
+            return Err(Problem::EventMissing(event));
         }
         if self.space_is_low && !self.reported_low_space {
             return Err(Problem::EventMissing(EventKind::SpaceIsLow));
@@ -596,6 +627,8 @@ impl Checker {
             progress.first_missing = 0;
             progress.is_lost = false;
             progress.has_failed = false;
+            progress.is_paused = false;
+            progress.expected_pause = None;
             progress.retried = None;
         }
         self.requested.clone_from(map);

@@ -206,7 +206,7 @@ impl Telemetry {
                 }
                 Some(EventKind::Stopping)
             }
-            Input::SpaceChecked { .. } | Input::Woke => None,
+            Input::Pause(_) | Input::Resume(_) | Input::SpaceChecked { .. } | Input::Woke => None,
         };
         self.expected = expected.into_iter().collect();
     }
@@ -467,6 +467,8 @@ impl Telemetry {
             | EventKind::FetchShared { .. }
             | EventKind::UnreadableRetried { .. }
             | EventKind::ReadFailed { .. }
+            | EventKind::Paused(_)
+            | EventKind::Resumed(_)
             | EventKind::SpaceIsLow
             | EventKind::SpaceIsFree
             | EventKind::ReadAnswered { .. } => true,

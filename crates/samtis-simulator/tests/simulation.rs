@@ -402,6 +402,66 @@ fn background_that_goes_on_with_low_space_is_found() {
 }
 
 #[test]
+fn seeds_reach_pauses_that_end_again() {
+    let mut counts = [0, 0];
+    for event in RUNS.iter().flat_map(|run| &run.events) {
+        match event.kind {
+            EventKind::Paused(_) => counts[0] += 1,
+            EventKind::Resumed(_) => counts[1] += 1,
+            _ => {}
+        }
+    }
+
+    assert!(counts.iter().all(|&count| count > 100), "{counts:?}");
+}
+
+#[test]
+fn background_that_goes_on_during_a_pause_is_found() {
+    struct Deaf(Core);
+    impl Program for Deaf {
+        fn start(&mut self, image_sizes: &[u64], saved: Vec<Block>) {
+            self.0.start(image_sizes, saved);
+        }
+
+        fn handle(&mut self, now: Duration, input: Input) -> Step {
+            let kind = match input {
+                Input::Pause(image) => EventKind::Paused(image),
+                _ => return self.0.handle(now, input),
+            };
+            let events = vec![Event { at: now, kind }];
+            let mut step = self.0.handle(now, Input::Woke);
+            step.events.extend(events);
+            step
+        }
+    }
+    let conditions = Conditions {
+        in_background: true,
+        pauses: vec![(Duration::from_millis(1)..Duration::from_secs(60), IMAGE)],
+        ..one_image(&[], None)
+    };
+
+    let failure = run_in(&conditions, 1, &mut Deaf(Core::new(&[]))).unwrap_err();
+
+    assert!(
+        matches!(failure.problem, Problem::BackgroundDuringPause(_)),
+        "{failure:?}"
+    );
+}
+
+#[test]
+fn missing_event_about_a_pause_is_found() {
+    let problem = problem_with(|_, step| {
+        step.events
+            .retain(|event| !matches!(event.kind, EventKind::Paused(_)));
+    });
+
+    assert!(
+        matches!(problem, Problem::EventMissing(EventKind::Paused(_))),
+        "{problem:?}"
+    );
+}
+
+#[test]
 fn missing_event_about_low_space_is_found() {
     let problem = problem_with(|_, step| {
         step.events
@@ -765,6 +825,7 @@ fn run_follows_the_given_conditions() {
         stalling_blocks: Vec::new(),
         gone_at_a_reconnect: Vec::new(),
         low_space: Vec::new(),
+        pauses: Vec::new(),
         failures: Vec::new(),
         disk_failures: Vec::new(),
         stop: None,
@@ -1010,6 +1071,7 @@ fn one_image(reads: &[(u64, u64, u64)], crash: Option<(u64, Crash)>) -> Conditio
         stalling_blocks: Vec::new(),
         gone_at_a_reconnect: Vec::new(),
         low_space: Vec::new(),
+        pauses: Vec::new(),
         failures: Vec::new(),
         disk_failures: Vec::new(),
         stop: None,
