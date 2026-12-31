@@ -2,6 +2,7 @@ use std::io;
 use std::sync::mpsc::Sender;
 
 use samtis_core::{Block, ImageId};
+use samtis_store::FileState;
 
 use crate::message::Message;
 
@@ -10,7 +11,7 @@ pub trait Source: Send + Sync + 'static {
     fn line_name(&self) -> String {
         self.address()
     }
-    fn size(&self) -> io::Result<u64>;
+    fn state(&self) -> io::Result<FileState>;
     fn connect(&self, answers: Answers) -> io::Result<Box<dyn Line>>;
 }
 

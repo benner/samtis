@@ -10,7 +10,9 @@ use std::thread;
 use std::time::Duration;
 
 use samtis_core::BLOCK_SIZE;
-use samtis_engine::{Answers, Engine, Line, LocalFile, NamedSource, OnLineLoss, Settings, Source};
+use samtis_engine::{
+    Answers, Engine, FileState, Line, LocalFile, NamedSource, OnLineLoss, Settings, Source,
+};
 
 use crate::{Access, Mount};
 
@@ -100,8 +102,8 @@ impl Source for HeldBack {
         "test://held-back".to_string()
     }
 
-    fn size(&self) -> io::Result<u64> {
-        Ok(HELD_BACK_SIZE)
+    fn state(&self) -> io::Result<FileState> {
+        Ok(HELD_BACK_SIZE.into())
     }
 
     fn connect(&self, answers: Answers) -> io::Result<Box<dyn Line>> {

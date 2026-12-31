@@ -6,7 +6,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use samtis_core::BLOCK_SIZE;
-use samtis_engine::{Answers, Line};
+use samtis_engine::{Answers, FileState, Line};
 
 use crate::protocol::{self, Answer, Request, damaged};
 use crate::suspicion::Suspicion;
@@ -17,12 +17,12 @@ const LONGEST_SILENCE: Duration = Duration::from_secs(10);
 
 struct RemoteFile {
     handle: Vec<u8>,
-    size: u64,
+    state: FileState,
 }
 
 impl RemoteFile {
     fn length_of(&self, block: u64) -> u64 {
-        BLOCK_SIZE.min(self.size - block * BLOCK_SIZE)
+        BLOCK_SIZE.min(self.state.size - block * BLOCK_SIZE)
     }
 
     fn read_rest(&self, number: u32, block: u64, here: u64) -> Vec<u8> {
@@ -209,7 +209,10 @@ impl Connection {
         })?;
         let handle = handle.text()?.to_vec();
         let mut file = OpenedFile {
-            remote: Arc::new(RemoteFile { handle, size: 0 }),
+            remote: Arc::new(RemoteFile {
+                handle,
+                state: 0.into(),
+            }),
             number: self.state.get().new_number(),
             connection: self.clone(),
         };
@@ -218,14 +221,14 @@ impl Connection {
             let request = Request::new(protocol::FILE_STATE).number(number);
             request.text(handle)
         })?;
-        let size = state.file_size()?;
-        if size.div_ceil(BLOCK_SIZE) > u64::from(u32::MAX) {
+        let state = state.file_state()?;
+        if state.size.div_ceil(BLOCK_SIZE) > u64::from(u32::MAX) {
             let error = "the file is too large";
             return Err(io::Error::new(ErrorKind::FileTooLarge, error));
         }
         file.remote = Arc::new(RemoteFile {
             handle: handle.clone(),
-            size,
+            state,
         });
         Ok(file)
     }
@@ -289,8 +292,8 @@ pub(crate) struct OpenedFile {
 }
 
 impl OpenedFile {
-    pub(crate) fn size(&self) -> u64 {
-        self.remote.size
+    pub(crate) fn state(&self) -> FileState {
+        self.remote.state
     }
 
     pub(crate) fn start(&self, answers: Answers, suspicion: Suspicion) {
@@ -448,7 +451,10 @@ mod tests {
         let handle = b"file".to_vec();
 
         drop(OpenedFile {
-            remote: Arc::new(RemoteFile { handle, size: 5 }),
+            remote: Arc::new(RemoteFile {
+                handle,
+                state: 5.into(),
+            }),
             number: 7,
             connection: connection.clone(),
         });

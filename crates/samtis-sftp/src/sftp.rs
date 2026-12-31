@@ -2,7 +2,7 @@ use std::io;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use samtis_engine::{Answers, FirstSize, Line, Source};
+use samtis_engine::{Answers, FileState, FirstSize, Line, Source};
 
 use crate::address::Address;
 use crate::connection::{Connection, OpenedFile};
@@ -62,7 +62,7 @@ impl Sftp {
 
     fn open_on(&self, connection: &Arc<Connection>) -> io::Result<OpenedFile> {
         let file = connection.open_file(&self.path)?;
-        self.first_size.check(file.size())?;
+        self.first_size.check(file.state().size)?;
         Ok(file)
     }
 
@@ -81,12 +81,12 @@ impl Source for Sftp {
         self.server.address.to_string()
     }
 
-    fn size(&self) -> io::Result<u64> {
+    fn state(&self) -> io::Result<FileState> {
         let file = self.open_on(&self.server.connection()?)?;
-        let size = file.size();
+        let state = file.state();
         let opened = self.opened.lock();
         *opened.unwrap_or_else(PoisonError::into_inner) = Some(file);
-        Ok(size)
+        Ok(state)
     }
 
     fn connect(&self, answers: Answers) -> io::Result<Box<dyn Line>> {

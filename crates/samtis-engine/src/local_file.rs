@@ -1,12 +1,13 @@
 use std::fs::{self, File};
 use std::io::{self, ErrorKind, Seek, SeekFrom};
-use std::os::unix::fs::{FileExt, FileTypeExt};
+use std::os::unix::fs::{FileExt, FileTypeExt, MetadataExt};
 use std::path::{Path, absolute};
 use std::sync::Arc;
 use std::sync::mpsc::{Sender, channel};
 use std::thread;
 
 use samtis_core::BLOCK_SIZE;
+use samtis_store::FileState;
 
 use crate::first_size::FirstSize;
 use crate::source::{Answers, Line, Source};
@@ -37,14 +38,15 @@ impl Source for LocalFile {
         format!("file://{}", self.path)
     }
 
-    fn size(&self) -> io::Result<u64> {
-        let size = File::open(&self.path)?.seek(SeekFrom::End(0))?;
-        self.first_size.check(size)
+    fn state(&self) -> io::Result<FileState> {
+        let state = state_of(&mut File::open(&self.path)?)?;
+        self.first_size.check(state.size)?;
+        Ok(state)
     }
 
     fn connect(&self, answers: Answers) -> io::Result<Box<dyn Line>> {
         let file = File::open(&self.path)?;
-        let size = self.size()?;
+        let size = self.state()?.size;
         let (requests, waiting) = channel();
         let line = Arc::new(());
         let is_wanted = Arc::downgrade(&line);
@@ -58,6 +60,13 @@ impl Source for LocalFile {
             _line: line,
         }))
     }
+}
+
+fn state_of(file: &mut File) -> io::Result<FileState> {
+    let size = file.seek(SeekFrom::End(0))?;
+    let state = file.metadata()?;
+    let modified = state.is_file().then(|| state.mtime().max(0) as u64);
+    Ok(FileState { size, modified })
 }
 
 struct LocalLine {

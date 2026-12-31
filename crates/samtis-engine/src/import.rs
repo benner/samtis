@@ -76,7 +76,7 @@ pub fn import(
         address: address.clone(),
         error,
     };
-    let size = source.size().map_err(at_source)?;
+    let size = source.state().map_err(at_source)?.size;
     let length = state.len();
     if length > size {
         let problem = format!("it has {length} bytes, but {address} has only {size}");

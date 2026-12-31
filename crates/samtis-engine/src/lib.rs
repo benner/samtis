@@ -15,4 +15,5 @@ pub use event_loop::Listener;
 pub use first_size::FirstSize;
 pub use import::{ImportError, Imported, import};
 pub use local_file::LocalFile;
+pub use samtis_store::FileState;
 pub use source::{Answers, Line, NamedSource, Source};

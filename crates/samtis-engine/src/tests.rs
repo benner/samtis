@@ -9,12 +9,12 @@ use std::process::{self, Command};
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use crate::earlier_data::is_from;
 use crate::{Answers, Engine, Line, LocalFile, NamedSource, OnLineLoss, Settings, Source};
 use samtis_core::{BLOCK_SIZE, Event, EventKind, ImageId};
-use samtis_store::Folder;
+use samtis_store::{FileState, Folder};
 
 const IMAGE: ImageId = ImageId(0);
 const SETTINGS: Settings = Settings {
@@ -172,8 +172,8 @@ impl Source for TestSource {
         "test://source".to_string()
     }
 
-    fn size(&self) -> io::Result<u64> {
-        Ok(self.bytes.len() as u64)
+    fn state(&self) -> io::Result<FileState> {
+        Ok((self.bytes.len() as u64).into())
     }
 
     fn connect(&self, answers: Answers) -> io::Result<Box<dyn Line>> {
@@ -471,7 +471,7 @@ fn events_come_with_the_reason() {
 fn local_file_with_another_size_is_refused_at_a_reconnect() {
     let folder = TestFolder::new("other-size");
     let source = LocalFile::new(&folder.write("disk", &[1; 5])).unwrap();
-    assert_eq!(source.size().unwrap(), 5);
+    assert_eq!(source.state().unwrap().size, 5);
     let (messages, _waiting) = channel();
     let answers = Answers {
         image: IMAGE,
@@ -546,6 +546,22 @@ fn finished_image_gets_its_final_name() {
     let (engine, _events) = folder.start(source.named());
     let again = engine.read(IMAGE, 0, 20 * BLOCK_SIZE).unwrap();
     assert!(again == *source.bytes);
+}
+
+#[test]
+fn state_of_a_local_file_has_the_time_of_the_last_change() {
+    let folder = TestFolder::new("state");
+    fs::create_dir_all(&folder.0).unwrap();
+    let path = folder.0.join("disk.img");
+    fs::write(&path, [1; 5]).unwrap();
+    let file = fs::File::options().write(true).open(&path).unwrap();
+    file.set_modified(UNIX_EPOCH + Duration::from_secs(1_234_567))
+        .unwrap();
+
+    let state = LocalFile::new(&path).unwrap().state().unwrap();
+
+    let modified = Some(1_234_567);
+    assert_eq!(state, FileState { size: 5, modified });
 }
 
 #[test]
@@ -727,7 +743,7 @@ fn problems_before_the_comparison_are_explained() {
     let source = TestSource::new(20, Behavior::Works);
     let (engine, _events) = folder.start(source.named());
     drop(engine);
-    let size = source.size().unwrap();
+    let size = source.state().unwrap().size;
     let mut images = Folder::open(&folder.images()).unwrap();
     let files = images.open_image("test.img", &source.address(), size);
     let data = files.unwrap().data;

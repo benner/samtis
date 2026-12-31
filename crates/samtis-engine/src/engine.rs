@@ -102,8 +102,8 @@ impl Engine {
                 messages: messages.clone(),
             };
             let connected = source
-                .size()
-                .and_then(|size| Ok((size, source.connect(answers)?)));
+                .state()
+                .and_then(|state| Ok((state.size, source.connect(answers)?)));
             let (size, line) = connected.map_err(|error| StartError::Source {
                 address: address.clone(),
                 error,
@@ -249,6 +249,8 @@ mod tests {
 
     use samtis_core::{Action, Input, READ_TIME_LIMIT, ReadId};
 
+    use samtis_store::FileState;
+
     use super::*;
     use crate::local_file::LocalFile;
     use crate::source::Line;
@@ -260,8 +262,8 @@ mod tests {
             "test".to_string()
         }
 
-        fn size(&self) -> io::Result<u64> {
-            Ok(5)
+        fn state(&self) -> io::Result<FileState> {
+            Ok(5.into())
         }
 
         fn connect(&self, _: Answers) -> io::Result<Box<dyn Line>> {
