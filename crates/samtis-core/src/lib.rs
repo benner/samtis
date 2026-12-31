@@ -12,6 +12,7 @@ mod rejections;
 mod saver;
 mod silence;
 mod space;
+mod speed_limit;
 
 use ::core::time::Duration;
 

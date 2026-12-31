@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::num::NonZeroU64;
 use std::ops::Range;
 use std::time::Duration;
 
@@ -30,6 +31,7 @@ pub enum Problem {
     BackgroundOutOfOrder(Block),
     BackgroundWithoutSpace(Block),
     BackgroundDuringPause(Block),
+    BackgroundTooFast(Block),
     TooMuchInBackground(Block),
     FetchNotReported(Block),
     WrongBytes(ReadId),
@@ -109,6 +111,8 @@ pub(crate) struct Checker {
     shares_expected: BTreeSet<(Block, ReadId)>,
     background_not_written: BTreeSet<Block>,
     background_limit: u64,
+    speed_limit: Option<NonZeroU64>,
+    last_piece: Option<(Duration, u64)>,
 }
 
 impl Checker {
@@ -127,6 +131,7 @@ impl Checker {
         });
         Self {
             images: images.collect(),
+            speed_limit: conditions.speed_limit,
             background_limit: SMALLEST_BACKGROUND_LIMIT.max(window_bytes + 3 * BLOCK_SIZE),
             ..Self::default()
         }
@@ -499,6 +504,13 @@ impl Checker {
                 is_true.then_some(()).ok_or(wrong)
             }
             EventKind::BackgroundRequested { first, count, .. } => {
+                let last_piece = self.last_piece.replace((event.at, count * BLOCK_SIZE));
+                if let (Some(limit), Some((at, bytes))) = (self.speed_limit, last_piece) {
+                    let allowed = (event.at - at).as_micros() * u128::from(limit.get());
+                    if allowed < u128::from(bytes) * 1_000_000 {
+                        return Err(Problem::BackgroundTooFast(first));
+                    }
+                }
                 let blocks =
                     (first.number..first.number + count).map(|number| Block { number, ..first });
                 let is_true = blocks.into_iter().all(|block| {
@@ -623,6 +635,7 @@ impl Checker {
         self.not_written.clear();
         self.written.clear();
         self.background_not_written.clear();
+        self.last_piece = None;
         for progress in &mut self.images {
             progress.first_missing = 0;
             progress.is_lost = false;

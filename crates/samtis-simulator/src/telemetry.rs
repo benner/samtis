@@ -206,7 +206,11 @@ impl Telemetry {
                 }
                 Some(EventKind::Stopping)
             }
-            Input::Pause(_) | Input::Resume(_) | Input::SpaceChecked { .. } | Input::Woke => None,
+            Input::LimitBackground(_)
+            | Input::Pause(_)
+            | Input::Resume(_)
+            | Input::SpaceChecked { .. }
+            | Input::Woke => None,
         };
         self.expected = expected.into_iter().collect();
     }

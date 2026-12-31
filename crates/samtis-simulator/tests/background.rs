@@ -1,3 +1,4 @@
+use std::num::NonZeroU64;
 use std::time::Duration;
 
 use samtis_core::{Action, BLOCK_SIZE, Block, Core, Event, EventKind, ImageId, Input, Step};
@@ -40,6 +41,7 @@ fn conditions_with(image_count: u64, reads: Vec<PlannedRead>) -> Conditions {
         gone_at_a_reconnect: Vec::new(),
         low_space: Vec::new(),
         pauses: Vec::new(),
+        speed_limit: None,
         failures: Vec::new(),
         disk_failures: Vec::new(),
         stop: None,
@@ -94,6 +96,23 @@ fn assert_waits_are_short(image_count: u64, disk_bytes_per_second: u64, delay: D
     let measured = format!("{count} reads, {median:?}, {slowest_percent:?}, {longest:?}");
     assert!(count >= 500, "{measured}");
     assert!(longest <= delay + Duration::from_secs(1), "{measured}");
+}
+
+#[test]
+fn piece_under_a_speed_limit_is_a_quarter_of_a_second_long() {
+    let conditions = Conditions {
+        bytes_per_second: 30_000_000,
+        speed_limit: NonZeroU64::new(16 * BLOCK_SIZE),
+        ..conditions(Vec::new())
+    };
+
+    let report = run_in(&conditions, 1, &mut Core::new(&[])).unwrap();
+
+    let counts = report.events.iter().filter_map(|event| match event.kind {
+        EventKind::BackgroundRequested { count, .. } => Some(count),
+        _ => None,
+    });
+    assert_eq!(counts.max(), Some(4));
 }
 
 #[test]

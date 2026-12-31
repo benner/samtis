@@ -1,3 +1,4 @@
+use std::num::NonZeroU64;
 use std::ops::Range;
 use std::time::Duration;
 
@@ -66,6 +67,7 @@ pub struct Conditions {
     pub gone_at_a_reconnect: Vec<ImageId>,
     pub low_space: Vec<Range<Duration>>,
     pub pauses: Vec<(Range<Duration>, ImageId)>,
+    pub speed_limit: Option<NonZeroU64>,
 }
 
 impl Conditions {
@@ -131,6 +133,7 @@ impl Conditions {
             gone_at_a_reconnect: Vec::new(),
             low_space: Vec::new(),
             pauses: Vec::new(),
+            speed_limit: None,
         };
         let mut at = Duration::ZERO;
         for _ in 0..random.number(1..=60) {
@@ -244,6 +247,9 @@ impl Conditions {
             let start = random.microseconds(0..=end.as_micros() as u64);
             let end = start + random.microseconds(0..=10_000_000);
             conditions.pauses.push((start..end, image));
+        }
+        if random.number(0..=3) == 0 {
+            conditions.speed_limit = NonZeroU64::new(random.number(200_000..=20_000_000));
         }
         conditions
     }

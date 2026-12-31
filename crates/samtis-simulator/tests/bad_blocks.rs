@@ -37,6 +37,7 @@ fn conditions(bad_answers: u32, in_background: bool, reads_at: &[u64]) -> Condit
         gone_at_a_reconnect: Vec::new(),
         low_space: Vec::new(),
         pauses: Vec::new(),
+        speed_limit: None,
         failures: Vec::new(),
         disk_failures: Vec::new(),
         stop: None,
