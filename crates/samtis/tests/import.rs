@@ -222,7 +222,7 @@ fn full_disk_marks_nothing_and_the_import_can_be_repeated() {
     let partial = fs::File::create(data.join("disk.img.partial")).unwrap();
     partial.set_len(SIZE as u64).unwrap();
 
-    let limited = "trap '' XFSZ; ulimit -f 100; exec \"$@\"";
+    let limited = "trap '' XFSZ; ulimit -f 500; exec \"$@\"";
     let mut command = Command::new("sh");
     command.args(["-c", limited, "sh", PROGRAM]);
     let output = folder.import(&mut command, &copy);
