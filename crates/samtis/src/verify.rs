@@ -31,9 +31,9 @@ pub(crate) fn verify(
     let mut images = Vec::new();
     for name in names {
         let image = folder.open_saved_image(name)?;
-        let count = image.size.div_ceil(BLOCK_SIZE);
-        let missing = count - image.files.map.blocks().count() as u64;
+        let missing = image.files.map.missing_blocks();
         if missing > 0 {
+            let count = image.size.div_ceil(BLOCK_SIZE);
             let text = "blocks are missing, get them with samtis serve first";
             return Err(format!("{name}: {missing} of {count} {text}").into());
         }

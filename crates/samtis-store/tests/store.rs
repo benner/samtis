@@ -1,6 +1,6 @@
-use std::fs::{self, File};
+use std::fs::{self, File, Permissions};
 use std::io;
-use std::os::unix::fs::{FileExt, MetadataExt};
+use std::os::unix::fs::{FileExt, MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 use samtis_core::BLOCK_SIZE;
@@ -57,6 +57,12 @@ fn save(files: &mut ImageFiles, numbers: &[u64]) {
     }
     files.data.sync().unwrap();
     files.map.add(numbers).unwrap();
+}
+
+fn finish(files: &mut ImageFiles) {
+    save(files, &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9]);
+    files.data.write_block(10, &[7; 5]).unwrap();
+    files.map.add(&[10]).unwrap();
 }
 
 fn blocks(files: &ImageFiles) -> Vec<u64> {
@@ -494,6 +500,101 @@ fn saved_image_is_opened_without_its_address() {
     let expected = "\"../data/foo.img\" is not a file name";
     assert_eq!(outside.to_string(), expected);
     assert!(!folder.0.join("data/other.img.partial").exists());
+}
+
+#[test]
+fn missing_blocks_are_counted_once() {
+    let folder = TestFolder::new("missing");
+    let mut files = folder.open().unwrap();
+    assert_eq!(files.map.missing_blocks(), 11);
+
+    save(&mut files, &[2, 9]);
+    save(&mut files, &[2, 3]);
+    let missing = files.map.missing_blocks();
+    drop(files);
+
+    assert_eq!(missing, 8);
+    assert_eq!(folder.open().unwrap().map.missing_blocks(), 8);
+}
+
+#[test]
+fn next_start_gives_the_final_name_that_a_kill_prevented() {
+    let folder = TestFolder::new("final-name");
+    let finished = folder.0.join("data").join(NAME);
+    finish(&mut folder.open().unwrap());
+    let permissions = |mode| fs::set_permissions(&finished, Permissions::from_mode(mode));
+    let mode = || fs::metadata(&finished).unwrap().mode() & 0o777;
+    assert!(folder.data().exists());
+
+    drop(folder.open().unwrap());
+    let after_the_rename = mode();
+    permissions(0o644).unwrap();
+    let files = folder.open().unwrap();
+    let mut bytes = [0; 5];
+    files.data.read(10 * BLOCK_SIZE, &mut bytes).unwrap();
+
+    assert_eq!((after_the_rename, mode()), (0o400, 0o444));
+    assert!(!folder.data().exists());
+    assert_eq!(bytes, [7; 5]);
+    drop(files);
+    let mut opened = Folder::open_existing(&folder.0).unwrap();
+    let saved = opened.open_saved_image(NAME).unwrap();
+    assert_eq!(saved.files.map.missing_blocks(), 0);
+}
+
+#[test]
+fn file_with_the_final_name_is_never_overwritten() {
+    let folder = TestFolder::new("in-the-way");
+    let finished = folder.0.join("data").join(NAME);
+    fs::create_dir_all(folder.0.join("data")).unwrap();
+    let refused = || {
+        fs::write(&finished, "mine").unwrap();
+        let message = folder.message();
+        assert_eq!(fs::read(&finished).unwrap(), b"mine");
+        fs::remove_file(&finished).unwrap();
+        message
+    };
+
+    let new = refused();
+    assert!(!folder.data().exists());
+    save(&mut folder.open().unwrap(), &[1]);
+    let begun = refused();
+    let partial = fs::read(folder.data()).unwrap();
+    fs::remove_file(folder.data()).unwrap();
+    let lost = refused();
+    fs::write(folder.data(), partial).unwrap();
+    finish(&mut folder.open().unwrap());
+    let complete = refused();
+
+    for message in [new, begun, lost, complete] {
+        assert!(message.contains("foo.img\" already exists"), "{message}");
+    }
+    folder.open().unwrap();
+    assert!(finished.exists());
+}
+
+#[test]
+fn finished_file_that_is_gone_is_named() {
+    let folder = TestFolder::new("lost-finished");
+    finish(&mut folder.open().unwrap());
+    fs::remove_file(folder.data()).unwrap();
+
+    let message = folder.message();
+
+    assert!(message.contains("foo.img\" is missing, but"), "{message}");
+}
+
+#[test]
+fn names_of_own_files_are_refused() {
+    let folder = TestFolder::new("own-names");
+    for name in ["lock", "a.map", "a.map.new", "a.partial"] {
+        let message = folder.open_as(name, SOURCE, SIZE).err().unwrap();
+        let expected = format!("an image cannot be called {name:?}");
+        assert!(message.to_string().starts_with(&expected), "{message}");
+    }
+    for name in ["lock.img", "map", "a.map.img"] {
+        folder.open_as(name, SOURCE, SIZE).unwrap();
+    }
 }
 
 #[test]

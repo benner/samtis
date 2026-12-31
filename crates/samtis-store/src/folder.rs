@@ -4,11 +4,14 @@ use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
-use crate::{BlockMap, DataFile, OpenError};
+use crate::{BlockMap, DataFile, FinalName, OpenError};
+
+const OWN_ENDINGS: [&str; 3] = [".map", ".map.new", ".partial"];
 
 pub struct ImageFiles {
     pub data: DataFile,
     pub map: BlockMap,
+    pub final_name: FinalName,
 }
 
 pub struct SavedImage {
@@ -74,29 +77,53 @@ impl Folder {
         if self.names.contains(name) {
             return Err(OpenError::NameTaken(name.to_string()));
         }
-        let data_path = self.path.join(format!("{name}.partial"));
+        let partial = self.path.join(format!("{name}.partial"));
+        let finished = self.path.join(name);
         let map_path = self.path.join(format!("{name}.map"));
         let has_map = map_path.try_exists().map_err(OpenError::at(&map_path))?;
-        let files = if has_map {
-            ImageFiles {
-                map: BlockMap::open(&map_path, source, size)?,
-                data: DataFile::open(&data_path, size)?,
-            }
-        } else {
-            ImageFiles {
-                data: DataFile::create(&data_path, size)?,
-                map: BlockMap::create(&map_path, source, size, &self.opened)?,
+        let known_map = has_map.then(|| BlockMap::open(&map_path, source, size));
+        let known_map = known_map.transpose()?;
+        let is_complete = known_map.as_ref().map(BlockMap::missing_blocks) == Some(0);
+        let has_partial = partial.try_exists().map_err(OpenError::at(&partial))?;
+        let is_finished = is_complete && !has_partial;
+        let has_finished = finished.try_exists().map_err(OpenError::at(&finished))?;
+        if has_finished && !is_finished {
+            return Err(OpenError::InTheWay(finished));
+        }
+        let (data, map) = match known_map {
+            Some(map) if is_finished => (DataFile::open(&finished, size, false)?, map),
+            Some(map) => (DataFile::open(&partial, size, true)?, map),
+            None => {
+                let data = DataFile::create(&partial, size)?;
+                let map = BlockMap::create(&map_path, source, size, &self.opened)?;
+                (data, map)
             }
         };
+        let folder = self.opened.try_clone();
+        let final_name = FinalName {
+            folder: folder.map_err(OpenError::at(&self.path))?,
+            partial,
+            finished,
+        };
+        if map.missing_blocks() == 0 {
+            let renamed = final_name.give_to(&data);
+            renamed.map_err(OpenError::at(&final_name.finished))?;
+        }
         self.names.insert(name.to_string());
-        Ok(files)
+        Ok(ImageFiles {
+            data,
+            map,
+            final_name,
+        })
     }
 }
 
 fn check_name(name: &str) -> Result<(), OpenError> {
-    if Path::new(name).file_name() == Some(OsStr::new(name)) {
-        Ok(())
-    } else {
-        Err(OpenError::InvalidName(name.to_string()))
+    if Path::new(name).file_name() != Some(OsStr::new(name)) {
+        return Err(OpenError::InvalidName(name.to_string()));
     }
+    if name == "lock" || OWN_ENDINGS.iter().any(|ending| name.ends_with(ending)) {
+        return Err(OpenError::ReservedName(name.to_string()));
+    }
+    Ok(())
 }

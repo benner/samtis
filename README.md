@@ -190,16 +190,25 @@ jobs, but the tool hangs for that time.
 case-7/
 ├── data/
 │   ├── disk_C.img.map       which blocks are here
-│   ├── disk_C.img.partial   the data
+│   ├── disk_C.img.partial   the data, not complete yet
+│   ├── disk_D.img           the data, complete and read-only
+│   ├── disk_D.img.map
 │   └── lock
 └── mount/
-    └── disk_C.img           the file for your tools
+    ├── disk_C.img           the files for your tools
+    └── disk_D.img
 ```
 
 Only you can read `data`. The file is as large as the downloaded part, and
 blocks full of zeros take no space. SAMTIS does not check the free space first.
 
-Do not use the `.partial` file directly: missing parts look like zeros there.
+Do not use a `.partial` file directly: missing parts look like zeros there. When
+the last block is saved, the file loses this ending and becomes read-only. Then
+any tool can use it without SAMTIS. An image with unreadable places stays
+`.partial`.
+
+If a file with the final name is already in `data`, it is not overwritten.
+SAMTIS stops with an error, and you can move the file away.
 
 ## What it cannot do yet
 

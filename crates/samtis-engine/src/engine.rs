@@ -113,6 +113,7 @@ impl Engine {
             let blocks_at_start = numbers.len() as u64;
             saved.extend(numbers.into_iter().map(|number| Block { image, number }));
             let (data, mut map) = (Arc::new(files.data), files.map);
+            let final_name = files.final_name;
             let written = data.clone();
             let (writer, writing) = worker::start(
                 messages.clone(),
@@ -126,7 +127,11 @@ impl Engine {
             let (saver, saving) = worker::start(messages.clone(), image, move |task| match task {
                 SaveTask::Sync => synced.sync().map(|()| Message::Synced(image)),
                 SaveTask::AddToMap(numbers) => {
-                    map.add(&numbers).map(|()| Message::AddedToMap(image))
+                    map.add(&numbers)?;
+                    if map.missing_blocks() == 0 {
+                        final_name.give_to(&synced)?;
+                    }
+                    Ok(Message::AddedToMap(image))
                 }
             });
             workers.extend([writing, saving]);

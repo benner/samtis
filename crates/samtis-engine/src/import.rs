@@ -116,7 +116,11 @@ pub fn import(
         return Err(ImportError::Differs { path, address });
     }
     let files = folder.open_image(&name, &address, size);
-    let ImageFiles { data, mut map } = files.map_err(ImportError::Store)?;
+    let ImageFiles {
+        data,
+        mut map,
+        final_name,
+    } = files.map_err(ImportError::Store)?;
     if map.blocks().next().is_some() {
         return Err(ImportError::HasData { name });
     }
@@ -134,6 +138,9 @@ pub fn import(
     }
     data.sync().map_err(not_saved)?;
     map.add(&here).map_err(not_saved)?;
+    if map.missing_blocks() == 0 {
+        final_name.give_to(&data).map_err(not_saved)?;
+    }
     let blocks_here = here.len() as u64;
     Ok(Imported {
         blocks_here,

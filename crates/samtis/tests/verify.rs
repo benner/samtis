@@ -1,6 +1,6 @@
 use std::env;
-use std::fs::{self, File};
-use std::os::unix::fs::FileExt;
+use std::fs::{self, File, Permissions};
+use std::os::unix::fs::{FileExt, PermissionsExt};
 use std::path::PathBuf;
 use std::process::{self, Command, Output};
 
@@ -118,7 +118,8 @@ fn one_changed_byte_in_the_saved_data_is_found() {
     let folder = TestFolder::new("changed");
     folder.import("disk.img", &content(SIZE), SIZE);
     let right = folder.checksum("sha256sum", "disk.img");
-    let data = folder.images().join("data/disk.img.partial");
+    let data = folder.images().join("data/disk.img");
+    fs::set_permissions(&data, Permissions::from_mode(0o600)).unwrap();
     let data = File::options().write(true).open(data).unwrap();
     data.write_all_at(&[0], SIZE as u64 - 1).unwrap();
 
