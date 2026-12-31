@@ -72,7 +72,9 @@ command again to go on.
 - `file:///evidence/disk_C.img` is a local file, for example on a slow network
   disk.
 
-Give several addresses to get several images. Their file names must differ.
+Give several addresses to get several images. Their file names must differ. All
+files of one server share one `ssh` connection, so a set of 176 files is fine
+too.
 
 SAMTIS uses your own `ssh`, so its config, keys and jump hosts work as usual. It
 never asks for a password: `ssh anna@server` must work without one first, with a
@@ -171,8 +173,9 @@ sudo losetup --detach /dev/loop0
 
 ## When something goes wrong
 
-- `no connection, next try in 8 s`: nothing to do, it goes on trying. The reason
-  is at the end of the line.
+- `server: no connection, next try in 8 s`: nothing to do, it goes on trying. The
+  reason is at the end of the line. The message is about all files of that
+  server.
 - `the source does not deliver the data at byte ...`: reads of that place fail.
   The block is tried once more at the end.
 - `cannot save data`: the local disk is full or broken. Make space and start

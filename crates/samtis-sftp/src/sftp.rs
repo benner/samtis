@@ -1,121 +1,64 @@
-use std::io::{self, ErrorKind};
-use std::os::unix::process::CommandExt;
+use std::io;
 use std::path::PathBuf;
-use std::process::{Child, Command, Stdio};
-use std::sync::mpsc::{Receiver, channel};
-use std::sync::{Mutex, PoisonError};
-use std::thread;
-use std::time::Duration;
+use std::sync::{Arc, Mutex, PoisonError};
 
-use rustix::process::{Pid, Signal, kill_process_group};
 use samtis_engine::{Answers, FirstSize, Line, Source};
 
 use crate::address::Address;
 use crate::connection::{Connection, OpenedFile};
-use crate::messages::forward;
+use crate::server::Server;
 
-const CONNECT_TIME_LIMIT: Duration = Duration::from_secs(60);
-const LAST_MESSAGE_TIME_LIMIT: Duration = Duration::from_secs(1);
-const OPTIONS: [&str; 12] = [
-    "BatchMode=yes",
-    "ClearAllForwardings=yes",
-    "ConnectTimeout=15",
-    "ControlMaster=no",
-    "ControlPath=none",
-    "ForwardAgent=no",
-    "ForwardX11=no",
-    "PermitLocalCommand=no",
-    "RemoteCommand=none",
-    "RequestTTY=no",
-    "ServerAliveCountMax=3",
-    "ServerAliveInterval=5",
-];
+pub struct Servers {
+    config: Option<PathBuf>,
+    pub(crate) known: Vec<Arc<Server>>,
+}
+
+impl Servers {
+    pub fn new(config: Option<PathBuf>) -> Self {
+        let known = Vec::new();
+        Self { config, known }
+    }
+
+    pub fn file(&mut self, address: &str) -> Option<Sftp> {
+        let text = address.to_string();
+        let Address { server, path } = Address::parse(address)?;
+        let name = path.rsplit('/').next()?.to_string();
+        if matches!(name.as_str(), "" | "." | "..") {
+            return None;
+        }
+        let known = self.known.iter().find(|known| known.address == server);
+        let server = known.cloned().unwrap_or_else(|| {
+            let new = Arc::new(Server::new(server, self.config.clone()));
+            self.known.push(new.clone());
+            new
+        });
+        Some(Sftp {
+            text,
+            server,
+            path,
+            name,
+            opened: Mutex::default(),
+            first_size: FirstSize::default(),
+        })
+    }
+}
 
 pub struct Sftp {
     text: String,
-    address: Address,
+    pub(crate) server: Arc<Server>,
+    path: String,
     name: String,
-    pub(crate) program: Vec<String>,
-    config: Option<PathBuf>,
     opened: Mutex<Option<OpenedFile>>,
     first_size: FirstSize,
 }
 
 impl Sftp {
-    pub fn new(address: &str) -> Option<Self> {
-        let text = address.to_string();
-        let address = Address::parse(address)?;
-        let name = address.file_name()?.to_string();
-        Some(Self {
-            text,
-            address,
-            name,
-            program: vec!["ssh".to_string()],
-            config: None,
-            opened: Mutex::default(),
-            first_size: FirstSize::default(),
-        })
-    }
-
-    pub fn with_config(self, config: Option<PathBuf>) -> Self {
-        Self { config, ..self }
-    }
-
     pub fn file_name(&self) -> &str {
         &self.name
     }
 
-    pub(crate) fn command(&self) -> Command {
-        let mut command = Command::new(&self.program[0]);
-        command.args(&self.program[1..]);
-        command.env("SSH_ASKPASS", "false");
-        command.env("SSH_ASKPASS_REQUIRE", "force");
-        if let Some(config) = &self.config {
-            command.arg("-F").arg(config);
-        }
-        for option in OPTIONS {
-            command.args(["-o", option]);
-        }
-        if let Some(user) = &self.address.user {
-            command.args(["-l", user]);
-        }
-        if let Some(port) = self.address.port {
-            command.args(["-p", &port.to_string()]);
-        }
-        command.args(["-s", "--", &self.address.host, "sftp"]);
-        command
-    }
-
-    fn open(&self) -> io::Result<OpenedFile> {
-        let mut process = self
-            .command()
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .process_group(0)
-            .spawn()
-            .map_err(|error| {
-                io::Error::new(error.kind(), format!("{}: {error}", self.program[0]))
-            })?;
-        let output = process.stdin.take().ok_or(ErrorKind::BrokenPipe)?;
-        let input = process.stdout.take().ok_or(ErrorKind::BrokenPipe)?;
-        let errors = process.stderr.take().ok_or(ErrorKind::BrokenPipe)?;
-        let name = self.name.clone();
-        let (ended, messages_ended) = channel();
-        thread::spawn(move || {
-            forward(&name, errors, &mut io::stderr());
-            let _ = ended.send(());
-        });
-        let connection = Connection::open(
-            Box::new(input),
-            Box::new(output),
-            Box::new(Process {
-                child: process,
-                messages_ended,
-            }),
-            CONNECT_TIME_LIMIT,
-        )?;
-        let file = connection.open_file(&self.address.path)?;
+    fn open_on(&self, connection: &Arc<Connection>) -> io::Result<OpenedFile> {
+        let file = connection.open_file(&self.path)?;
         self.first_size.check(file.size())?;
         Ok(file)
     }
@@ -131,8 +74,12 @@ impl Source for Sftp {
         self.text.clone()
     }
 
+    fn line_name(&self) -> String {
+        self.server.address.to_string()
+    }
+
     fn size(&self) -> io::Result<u64> {
-        let file = self.open()?;
+        let file = self.open_on(&self.server.connection()?)?;
         let size = file.size();
         let opened = self.opened.lock();
         *opened.unwrap_or_else(PoisonError::into_inner) = Some(file);
@@ -140,21 +87,13 @@ impl Source for Sftp {
     }
 
     fn connect(&self, answers: Answers) -> io::Result<Box<dyn Line>> {
-        let file = self.take_opened().map_or_else(|| self.open(), Ok)?;
+        let file = match self.take_opened() {
+            Some(file) => file,
+            None => self
+                .open_on(&self.server.connection()?)
+                .map_err(|error| io::Error::new(error.kind(), format!("{}: {error}", self.name)))?,
+        };
         file.start(answers);
         Ok(Box::new(file))
-    }
-}
-
-struct Process {
-    child: Child,
-    messages_ended: Receiver<()>,
-}
-
-impl Drop for Process {
-    fn drop(&mut self) {
-        let _ = kill_process_group(Pid::from_child(&self.child), Signal::KILL);
-        let _ = self.child.wait();
-        let _ = self.messages_ended.recv_timeout(LAST_MESSAGE_TIME_LIMIT);
     }
 }

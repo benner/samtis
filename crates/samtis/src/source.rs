@@ -1,16 +1,16 @@
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use samtis_engine::{LocalFile, NamedSource};
-use samtis_sftp::{Sftp, has_password};
+use samtis_sftp::{Servers, has_password};
 
-pub(crate) fn source(address: &str, ssh_config: Option<PathBuf>) -> Result<NamedSource, String> {
+pub(crate) fn source(address: &str, servers: &mut Servers) -> Result<NamedSource, String> {
     if has_password(address) {
         return Err("a password in the address is not supported, use an ssh key".to_string());
     }
-    if let Some(source) = Sftp::new(address) {
+    if let Some(source) = servers.file(address) {
         return Ok(NamedSource {
             name: source.file_name().to_string(),
-            source: Box::new(source.with_config(ssh_config)),
+            source: Box::new(source),
         });
     }
     let path = address.strip_prefix("file://").map(Path::new);

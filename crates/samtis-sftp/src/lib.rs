@@ -2,10 +2,11 @@ mod address;
 mod connection;
 mod messages;
 mod protocol;
+mod server;
 mod sftp;
 #[cfg(test)]
 mod tests;
 mod watched;
 
 pub use address::has_password;
-pub use sftp::Sftp;
+pub use sftp::{Servers, Sftp};

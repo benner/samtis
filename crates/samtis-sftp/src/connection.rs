@@ -169,7 +169,6 @@ impl Connection {
         Ok(Arc::new(connection))
     }
 
-    #[cfg(test)]
     pub(crate) fn has_ended(&self) -> bool {
         let is_closed = self.process().is_none();
         is_closed || self.state.get().has_ended
